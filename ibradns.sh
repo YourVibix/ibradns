@@ -19,6 +19,8 @@ export LANG=C.UTF-8 LC_ALL=C.UTF-8
 readonly IBR_VERSION="2.7"
 readonly AUTHOR="@ibra_ov"
 readonly AUTHOR_URL="t.me/ibra_ov"
+readonly REPO_SLUG="${IBRADNS_REPO:-YourVibix/ibradns}"
+readonly REPO_RAW_URL="${IBRADNS_UPDATE_URL:-https://raw.githubusercontent.com/${REPO_SLUG}/main/ibradns.sh}"
 
 # BASE_DIR переопределяется только для тестов (IBRADNS_BASE); в обычном режиме — /opt/ibradns
 BASE_DIR="${IBRADNS_BASE:-/opt/ibradns}"
@@ -102,13 +104,12 @@ title() {
 }
 
 banner() {
+  local ver="v$IBR_VERSION"
   printf '%s' "$CYN$BLD"
-  cat <<EOF
-  ╔════════════════════════════════════════════════════════════╗
-  ║   ibradns  •  DoT + DoH + SNI-прокси                v2.7   ║
-  ║   AdGuard Home + Nginx  •  @ibra_ov  •  t.me/ibra_ov       ║
-  ╚════════════════════════════════════════════════════════════╝
-EOF
+  printf '  ╔════════════════════════════════════════════════════════════╗\n'
+  printf '  ║   ibradns  •  DoT + DoH + SNI-прокси          %10s   ║\n' "$ver"
+  printf '  ║   AdGuard Home + Nginx  •  %s  •  %-18s ║\n' "$AUTHOR" "$AUTHOR_URL"
+  printf '  ╚════════════════════════════════════════════════════════════╝\n'
   printf '%s\n' "$RST"
 }
 
@@ -126,6 +127,7 @@ ${BLD}Установка${RST}
   --gen-config                 вывести шаблон файла настроек
   --reinstall                  снести и поставить заново
   --upgrade                    обновить конфиги и компоненты существующей установки
+  --self-update [URL] [--force] обновить сам скрипт ibradns с GitHub
   --restore ФАЙЛ               восстановление из резервной копии (в т.ч. на новом сервере)
   --uninstall                  удалить
 
@@ -646,8 +648,11 @@ os_check() {
   [[ -r $OS_RELEASE_FILE ]] || die "Не удалось определить ОС."
   # os-release читаем в подоболочке: его переменные (в т.ч. VERSION) не должны попадать в наш код
   local os_id os_ver os_pretty
+  # shellcheck disable=SC1090
   os_id=$(. "$OS_RELEASE_FILE" && printf '%s' "${ID:-}")
+  # shellcheck disable=SC1090
   os_ver=$(. "$OS_RELEASE_FILE" && printf '%s' "${VERSION_ID:-}")
+  # shellcheck disable=SC1090
   os_pretty=$(. "$OS_RELEASE_FILE" && printf '%s' "${PRETTY_NAME:-}")
   case "$os_id:$os_ver" in
     ubuntu:22.04|ubuntu:24.04|debian:12) ok "ОС: $os_pretty" ;;
@@ -1158,8 +1163,15 @@ sync_builtin_companions() {
       fi
     done
   }
-  _sync_group '\.?gemini\.google\.com'     .gemini.google .bard.google.com .geminiweb-pa.clients6.google.com .geminiweb-pa.googleapis.com     .proactivebackend-pa.googleapis.com .alkalimining-pa.googleapis.com .alkalimakersuite-pa.clients6.google.com     .robinfrontend-pa.googleapis.com .waa-pa.clients6.google.com .jnn-pa.googleapis.com     .one.google.com .gemini.gstatic.com www.gstatic.com .cloudcode-pa.googleapis.com
-  _sync_group '\.?notebooklm\.google\.com'     .notebooklm.google .notebook.google.com .notebook.google .labs.google.com     .notebooklm-pa.googleapis.com .notebooklm.googleapis.com     .labstailwind.pa.googleapis.com .tailwind-pa.googleapis.com .aisandbox-pa.googleapis.com
+  _sync_group '\.?gemini\.google\.com' \
+    .gemini.google .bard.google.com .geminiweb-pa.clients6.google.com .geminiweb-pa.googleapis.com \
+    .proactivebackend-pa.googleapis.com .alkalimining-pa.googleapis.com .alkalimakersuite-pa.clients6.google.com \
+    .robinfrontend-pa.googleapis.com .waa-pa.clients6.google.com .jnn-pa.googleapis.com \
+    .one.google.com .gemini.gstatic.com www.gstatic.com .cloudcode-pa.googleapis.com
+  _sync_group '\.?notebooklm\.google\.com' \
+    .notebooklm.google .notebook.google.com .notebook.google .labs.google.com \
+    .notebooklm-pa.googleapis.com .notebooklm.googleapis.com \
+    .labstailwind.pa.googleapis.com .tailwind-pa.googleapis.com .aisandbox-pa.googleapis.com
   _sync_group '\.?claude\.ai' .claude.site
   _sync_group '\.?notion\.so' .notion.site .notion.com .notion-static.com
   _sync_group '\.?copilot\.microsoft\.com' .copilot.cloud.microsoft sydney.bing.com
@@ -1320,8 +1332,8 @@ gen_doh_map() { # gen_doh_map [ПУТЬ_ВЫВОДА] — формат «ТОК�
   {
     [[ -n ${DOH_SECRET:-} && $DOH_SECRET =~ ^[A-Za-z0-9_-]{8,64}$ ]] && printf '%s owner;\n' "$DOH_SECRET"
     if [[ -f $DOH_CLIENTS_FILE ]]; then
-      local tok name created exp cid
-      while IFS=$'\t' read -r tok name created exp cid; do
+      local tok name exp cid
+      while IFS=$'\t' read -r tok name _ exp cid; do
         [[ -n $tok && $tok =~ ^[A-Za-z0-9_-]{8,64}$ ]] || continue
         if [[ ${exp:-0} =~ ^[0-9]+$ && ${exp:-0} -gt 0 && ${exp:-0} -le now ]]; then
           continue
@@ -2043,7 +2055,11 @@ EOF
 }
 
 install_self() {
-  if [[ -f $SELF ]] && [[ $SELF != "$SELF_BIN" ]]; then install -m 755 "$SELF" "$SELF_BIN"; fi
+  if [[ -f $SELF ]]; then
+    [[ $SELF != "$SELF_BIN" ]] && install -m 755 "$SELF" "$SELF_BIN"
+  elif [[ ! -x $SELF_BIN ]]; then
+    warn "Скрипт запущен не из файла — команда sudo ibradns не установлена. Скачайте ibradns.sh на диск и запустите снова."
+  fi
   install_logrotate
 }
 
@@ -2386,7 +2402,8 @@ run_tests() {
 }
 
 wait_for_tests() {
-  local timeout_s=${1:-60} deadline=$((SECONDS + timeout_s))
+  local timeout_s=${1:-60}
+  local deadline=$((SECONDS + timeout_s))
   while ((SECONDS < deadline)); do
     if t_containers && t_dns && t_dot && t_sni && t_deny; then
       run_tests
@@ -3274,9 +3291,9 @@ sync_one_source() { # sync_one_source ID DRY_RUN FORCE NOTIFY_SHRINK
   compute_sync_diff "$id" "$parsed" "$first_sync" "$is_migrate" "$cand"
   SYNC_DIFF_FILE="$cand/diff.txt"
 
-  local op np ap rp p_bef p_aft ob nb ab rb b_bef b_aft
+  local op np ap rp p_bef p_aft ob nb ab rb
   IFS=$'\t' read -r op np ap rp p_bef p_aft <"$cand/stat_p.txt"
-  IFS=$'\t' read -r ob nb ab rb b_bef b_aft <"$cand/stat_b.txt"
+  IFS=$'\t' read -r ob nb ab rb _ <"$cand/stat_b.txt"
 
   local old_all=$((op + ob)) new_all=$((np + nb))
   local add_all=$((ap + ab)) rem_all=$((rp + rb))
@@ -3323,7 +3340,7 @@ sync_one_source() { # sync_one_source ID DRY_RUN FORCE NOTIFY_SHRINK
 
   # Снимок состояния ДО применения (для отката) + снимок для apply_runtime
   local snap_id
-  snap_id=$(save_sync_snapshot "$id" "$cand/diff.txt")
+  snap_id=$(save_sync_snapshot "$id" "$SYNC_DIFF_FILE")
   snapshot_lists "$WORK/snap"
 
   mv "$cand/proxy.txt" "$BASE_DIR/proxy_domains.txt"
@@ -3453,8 +3470,8 @@ client_pick_cid() { # client_pick_cid ИМЯ ТОКЕН [ИСКЛ_ТОКЕН] �
   cand=$base
   local -A used=([owner]=1)
   if [[ -s $DOH_CLIENTS_FILE ]]; then
-    local t nm cr ex ci
-    while IFS=$'\t' read -r t nm cr ex ci; do
+    local t ci
+    while IFS=$'\t' read -r t _ _ _ ci; do
       [[ -n $t && $t != "$skip_tok" ]] || continue
       [[ -n $ci ]] && used[$ci]=1
     done <"$DOH_CLIENTS_FILE"
@@ -3470,7 +3487,7 @@ doh_clients_migrate() { # дозаполняет поля EXPIRES_EPOCH и CLIEN
   doh_clients_ensure
   [[ -s $DOH_CLIENTS_FILE ]] || return 0
   local need=0 tok name created exp cid
-  while IFS=$'\t' read -r tok name created exp cid; do
+  while IFS=$'\t' read -r tok _ _ exp cid; do
     [[ -n $tok ]] || continue
     if [[ -z $exp || ! $exp =~ ^[0-9]+$ ]] || ! valid_client_id "${cid:-}"; then
       need=1; break
@@ -3618,7 +3635,7 @@ do_client_add() { # --client-add ИМЯ [--ttl 7d | 7d]
     local last_idx=$(( ${#name_parts[@]} - 1 ))
     if parse_ttl_secs "${name_parts[$last_idx]}" >/dev/null 2>&1; then
       ttl=${name_parts[$last_idx]}
-      unset 'name_parts[$last_idx]'
+      unset "name_parts[$last_idx]"
     fi
   fi
   local name; name=$(norm_source_name "${name_parts[*]}")
@@ -3658,9 +3675,9 @@ do_client_remove() { # --client-remove ТОКЕН|ИМЯ|CID
   local q; q=$(norm_source_name "$*")
   [[ -n $q ]] || die "Укажите имя, ClientID или токен клиента:  --client-remove ИМЯ"
   doh_clients_ensure
-  local row tok name created exp cid
+  local row tok name
   row=$(client_lookup "$q") || die "Клиент не найден: $q"
-  IFS=$'\t' read -r tok name created exp cid <<<"$row"
+  IFS=$'\t' read -r tok name _ <<<"$row"
   cp -a "$DOH_CLIENTS_FILE" "$WORK/doh_clients.bak"
   awk -F'\t' -v t="$tok" '$1 != t' "$DOH_CLIENTS_FILE" >"$DOH_CLIENTS_FILE.new" \
     && mv "$DOH_CLIENTS_FILE.new" "$DOH_CLIENTS_FILE"
@@ -3689,10 +3706,10 @@ do_clients_prune() { # --clients-prune [--quiet] — автоматически�
   doh_clients_ensure
   [[ -s $DOH_CLIENTS_FILE ]] || { ((quiet)) || info "Просроченных доступов нет."; return 0; }
 
-  local now tok name created exp cid
+  local now tok name exp
   local -a expired_toks=() expired_names=()
   now=$(date +%s)
-  while IFS=$'\t' read -r tok name created exp cid; do
+  while IFS=$'\t' read -r tok name _ exp _; do
     [[ -n $tok ]] || continue
     if [[ ${exp:-0} =~ ^[0-9]+$ && ${exp:-0} -gt 0 && ${exp:-0} -le now ]]; then
       expired_toks+=("$tok")
@@ -3894,7 +3911,8 @@ make_backup() { # make_backup ФАЙЛ.tar.gz.enc
 do_backup() {
   require_installed; load_env
   take_lock
-  local out=${1:-/root/ibradns-backup-$(date +%F_%H%M).tar.gz.enc}
+  local out
+  out=${1:-/root/ibradns-backup-$(date +%F_%H%M).tar.gz.enc}
   make_backup "$out"
   chmod 600 "$out"
   ok "Бэкап: $out ($(du -h "$out" | cut -f1))"
@@ -3904,7 +3922,8 @@ do_backup() {
 
 backup_before_wipe() {
   local cancel_msg=${1:-"Удаление отменено."}
-  local out="/root/ibradns-backup-$(date +%F_%H%M).tar.gz.enc"
+  local out
+  out="/root/ibradns-backup-$(date +%F_%H%M).tar.gz.enc"
   local pass_out="${out%.tar.gz.enc}.pass"
   do_backup "$out"
   install -m 600 "$BASE_DIR/backup.pass" "$pass_out"
@@ -3995,7 +4014,8 @@ backup_is_ibradns() { # backup_is_ibradns АРХИВ
 
 # Старая установка (ibradns или smartdns) не удаляется, а переносится в /root — откат остаётся возможен
 stash_old_install() {
-  local dst="/root/ibradns-old-$(date +%F_%H%M%S)"
+  local dst
+  dst="/root/ibradns-old-$(date +%F_%H%M%S)"
   mkdir -p "$dst"
   docker rm -f sniproxy adguardhome >>"$LOG" 2>&1 || true
   remove_bot_unit; remove_monitor; remove_hooks
@@ -4092,6 +4112,50 @@ do_restore() {
   run_tests && ok "Восстановление завершено" || warn "Часть проверок не прошла (если DNS-запись ещё не обновилась — это нормально)"
   check_cert_renewal
   hint "Telegram-токен в бэкап не входит: для бота запустите sudo ibradns --bot"
+}
+
+# ── Самообновление скрипта с GitHub (проверка синтаксиса до замены) ──
+do_self_update() { # --self-update [URL] [--force]
+  local url="$REPO_RAW_URL" force=0 custom=0
+  while (($#)); do
+    case $1 in
+      --force) force=1; shift ;;
+      -*) die "Неизвестный параметр для --self-update: $1" ;;
+      *) url=$1; custom=1; shift ;;
+    esac
+  done
+  if ((!custom)) && [[ $REPO_SLUG == USERNAME/* ]]; then
+    die "Репозиторий для автообновления не задан (REPO_SLUG=$REPO_SLUG). Укажите URL: sudo ibradns --self-update https://raw.githubusercontent.com/<user>/ibradns/main/ibradns.sh"
+  fi
+  valid_http_url "$url" || die "Некорректный URL для обновления: $url"
+
+  local tmp="$WORK/ibradns.new" new_ver=""
+  run "Загрузка свежей версии ibradns" curl -fsSL -m 30 --max-filesize 2000000 "$url" -o "$tmp"
+  head -n1 "$tmp" | grep -q '^#!/usr/bin/env bash' || die "Загруженный файл не похож на скрипт ibradns."
+  new_ver=$(sed -n 's/^readonly IBR_VERSION="\([^"]*\)".*/\1/p' "$tmp" | head -n1)
+  [[ -n $new_ver ]] || die "Не удалось определить версию в загруженном скрипте."
+  bash -n "$tmp" 2>>"$LOG" || die "Загруженный скрипт содержит синтаксическую ошибку — обновление отменено."
+
+  if [[ $new_ver == "$IBR_VERSION" ]] && ((!force)); then
+    ok "Уже установлена актуальная версия ibradns v$IBR_VERSION (принудительно: --self-update --force)"
+    return 0
+  fi
+
+  mkdir -p "$(dirname "$SELF_BIN")"
+  install -m 755 "$tmp" "$SELF_BIN.new" && mv -f "$SELF_BIN.new" "$SELF_BIN"
+  ok "Скрипт обновлён: v$IBR_VERSION → v$new_ver ($SELF_BIN)"
+
+  if is_installed; then
+    if ((!NONINTERACTIVE)) && [[ -t 0 ]]; then
+      if confirm "Применить изменения новой версии к текущей установке (ibradns --upgrade)?" y; then
+        exec 9>&- 2>/dev/null || true
+        LOCK_HELD=""
+        exec "$SELF_BIN" --upgrade
+      fi
+    else
+      hint "Для применения изменений к конфигам выполните: sudo ibradns --upgrade"
+    fi
+  fi
 }
 
 # ── Обновление существующей установки до текущей версии (конфиги, хуки, правила) ──
@@ -4832,12 +4896,19 @@ bot_add_text() {
   if ((${#uniq[@]} == 1)); then
     local exact_arg="=${heavy[0]#.}"
     tok_alt=$(pend_new add "$exact_arg")
-    kb=$(bot_kb       "$(bot_row "$(bot_btn "🎯 Только корень (${exact_arg})" "ok:$tok_alt")")"       "$(bot_row "$(bot_btn '⚠️ Всё равно с поддоменами' "ok:$tok_all")")"       "$(bot_row "$(bot_btn '✖️ Отмена' "no:$tok_all")")")
+    kb=$(bot_kb \
+      "$(bot_row "$(bot_btn "🎯 Только корень (${exact_arg})" "ok:$tok_alt")")" \
+      "$(bot_row "$(bot_btn '⚠️ Всё равно с поддоменами' "ok:$tok_all")")" \
+      "$(bot_row "$(bot_btn '✖️ Отмена' "no:$tok_all")")")
   elif ((${#safe_args[@]} > 0)); then
     tok_alt=$(pend_new add "${safe_args[@]}")
-    kb=$(bot_kb       "$(bot_row "$(bot_btn "✅ Без тяжёлых (${#safe_args[@]})" "ok:$tok_alt")" "$(bot_btn "⚠️ Все (${#uniq[@]})" "ok:$tok_all")")"       "$(bot_row "$(bot_btn '✖️ Отмена' "no:$tok_all")")")
+    kb=$(bot_kb \
+      "$(bot_row "$(bot_btn "✅ Без тяжёлых (${#safe_args[@]})" "ok:$tok_alt")" "$(bot_btn "⚠️ Все (${#uniq[@]})" "ok:$tok_all")")" \
+      "$(bot_row "$(bot_btn '✖️ Отмена' "no:$tok_all")")")
   else
-    kb=$(bot_kb       "$(bot_row "$(bot_btn "⚠️ Всё равно добавить (${#uniq[@]})" "ok:$tok_all")")"       "$(bot_row "$(bot_btn '✖️ Отмена' "no:$tok_all")")")
+    kb=$(bot_kb \
+      "$(bot_row "$(bot_btn "⚠️ Всё равно добавить (${#uniq[@]})" "ok:$tok_all")")" \
+      "$(bot_row "$(bot_btn '✖️ Отмена' "no:$tok_all")")")
   fi
   tg_send_html "$msg" "$kb"
 }
@@ -5130,8 +5201,8 @@ bot_access() {
 
   doh_clients_migrate
   local -a rows=()
-  local tok name created exp cid exp_s n=0
-  while IFS=$'\t' read -r tok name created exp cid; do
+  local tok name exp cid exp_s n=0
+  while IFS=$'\t' read -r tok name _ exp cid; do
     [[ -n $tok ]] || continue
     n=$((n + 1))
     exp_s=$(fmt_client_exp "${exp:-0}" short)
@@ -5220,7 +5291,7 @@ bot_issue_text() {
     local last_idx=$(( ${#parts[@]} - 1 ))
     if parse_ttl_secs "${parts[$last_idx]}" >/dev/null 2>&1; then
       ttl=${parts[$last_idx]}
-      unset 'parts[$last_idx]'
+      unset "parts[$last_idx]"
     fi
   fi
   name=$(norm_source_name "${parts[*]}")
@@ -5246,11 +5317,11 @@ bot_issue_exec() {
 }
 
 bot_client_send_card() { # bot_client_send_card ТОКЕН
-  local q=$1 row tok name created exp cid url prof esc_name exp_line="" nl=$'\n' msg
+  local q=$1 row tok name exp url prof esc_name exp_line="" nl=$'\n' msg
   load_env
   doh_clients_ensure
   row=$(client_lookup "$q") || { tg_send "Клиент не найден."; echo "__BOT_REPORTED__"; return 1; }
-  IFS=$'\t' read -r tok name created exp cid <<<"$row"
+  IFS=$'\t' read -r tok name _ exp _ <<<"$row"
   url=$(doh_url "$tok")
   prof=$(gen_client_profile "$tok" "$name")
   esc_name=$(html_escape "$name")
@@ -5271,10 +5342,10 @@ bot_client_send_card() { # bot_client_send_card ТОКЕН
 }
 
 bot_client_rm_ask() {
-  local q=$1 row tok name created exp cid
+  local q=$1 row tok name
   doh_clients_ensure
   row=$(client_lookup "$q") || { tg_send "Клиент не найден."; return 0; }
-  IFS=$'\t' read -r tok name created exp cid <<<"$row"
+  IFS=$'\t' read -r tok name _ <<<"$row"
   bot_ask "🗑 <b>Отозвать доступ для «$(html_escape "$name")»?</b>"$'\n\n'"Его ссылка сразу начнёт отдавать 404." cl_rm "$tok"
 }
 
@@ -5345,7 +5416,8 @@ bot_send_profiles() {
 }
 
 bot_backup() {
-  local out="$WORK/ibradns-backup-$(date +%F_%H%M).tar.gz.enc"
+  local out
+  out="$WORK/ibradns-backup-$(date +%F_%H%M).tar.gz.enc"
   make_backup "$out"
   tg_send_file "$out" "💾 Зашифрованная резервная копия. Пароль: sudo ibradns --backup-pass (на сервере). Храните его отдельно."
   rm -f "$out"
@@ -5527,7 +5599,7 @@ main_loop() {
     ${BLD} 7${RST}) Блокировки и подписки AdGuard    ${BLD}15${RST}) Удалить
     ${BLD} 8${RST}) Профили для iPhone / Mac         ${BLD}16${RST}) Источники и синхронизация
     ${BLD}17${RST}) Доступ, клиенты и защита         ${BLD}18${RST}) Статистика за 24 часа
-                                         ${BLD} 0${RST}) Выход
+    ${BLD}19${RST}) Обновить скрипт (--self-update)  ${BLD} 0${RST}) Выход
 EOF
       read -r -p "  Выбор: " c
       case $c in
@@ -5549,6 +5621,7 @@ EOF
         16) sources_menu; continue ;;
         17) access_menu; continue ;;
         18) (dispatch --stats) ;;
+        19) (dispatch --self-update) ;;
         0) exit 0 ;;
         *) continue ;;
       esac
@@ -5577,7 +5650,7 @@ EOF
 dispatch() { # dispatch КОМАНДА [АРГУМЕНТЫ…]
   local cmd=$1; shift
   case $cmd in
-    --install|--reinstall|--upgrade|--restore|--uninstall|--update|--monitor|--bot|\
+    --install|--reinstall|--upgrade|--self-update|--restore|--uninstall|--update|--monitor|--bot|\
     --add-domain|--remove-domain|--update-list|--block-add|--block-remove|--backup|\
     --block-list-add|--block-list-remove|--block-list-refresh|\
     --source-add|--source-remove|--sync|\
@@ -5588,6 +5661,7 @@ dispatch() { # dispatch КОМАНДА [АРГУМЕНТЫ…]
     --install)            do_install ;;
     --reinstall)          FORCE_REINSTALL=1; do_install ;;
     --upgrade)            do_upgrade ;;
+    --self-update)        do_self_update "$@" ;;
     --status)             do_status ;;
     --stats)              do_stats ;;
     --test)               do_test_domains ;;
@@ -5643,7 +5717,7 @@ main() {
         cmd=$1; shift ;;
       --add-domain|--remove-domain|--update-list|--block-add|--block-remove|--backup|--restore|\
       --block-list-add|--block-list-remove|--source-add|--source-remove|--sync|\
-      --client-add|--client-remove|--clients-prune|--doh-secret|--ratelimit|--swap)
+      --client-add|--client-remove|--clients-prune|--doh-secret|--ratelimit|--swap|--self-update)
         cmd=$1; shift; args=("$@"); break ;;
       *) die "Неизвестный параметр: $1  (см. --help)" ;;
     esac
