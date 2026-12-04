@@ -19,7 +19,6 @@ export LANG=C.UTF-8 LC_ALL=C.UTF-8
 readonly IBR_VERSION="2.6"
 readonly AUTHOR="@ibra_ov"
 readonly AUTHOR_URL="t.me/ibra_ov"
-# Замените YourVibix на ваш логин GitHub перед публикацией
 readonly REPO_SLUG="${IBRADNS_REPO:-YourVibix/ibradns}"
 readonly REPO_RAW_URL="${IBRADNS_UPDATE_URL:-https://raw.githubusercontent.com/${REPO_SLUG}/main/ibradns.sh}"
 
@@ -634,8 +633,11 @@ os_check() {
   [[ -r $OS_RELEASE_FILE ]] || die "Не удалось определить ОС."
   # os-release читаем в подоболочке: его переменные (в т.ч. VERSION) не должны попадать в наш код
   local os_id os_ver os_pretty
+  # shellcheck disable=SC1090
   os_id=$(. "$OS_RELEASE_FILE" && printf '%s' "${ID:-}")
+  # shellcheck disable=SC1090
   os_ver=$(. "$OS_RELEASE_FILE" && printf '%s' "${VERSION_ID:-}")
+  # shellcheck disable=SC1090
   os_pretty=$(. "$OS_RELEASE_FILE" && printf '%s' "${PRETTY_NAME:-}")
   case "$os_id:$os_ver" in
     ubuntu:22.04|ubuntu:24.04|debian:12) ok "ОС: $os_pretty" ;;
@@ -1636,10 +1638,10 @@ wait_ag_auth() { local i; for i in $(seq 1 60); do ag_call GET /control/status &
 ag_install() {
   local f="$WORK/install.json"
   jq -n --arg u "$ADMIN_USER" --arg p "$ADMIN_PASS" \
-    '{web:{ip:"0.0.0.0",port:3000},dns:{ip:"0.0.0.0",port:53},YourVibix:$u,password:$p}' >"$f"
+    '{web:{ip:"0.0.0.0",port:3000},dns:{ip:"0.0.0.0",port:53},username:$u,password:$p}' >"$f"
   ag_call POST /control/install/configure "$f" && return 0
   jq -n --arg u "$ADMIN_USER" --arg p "$ADMIN_PASS" \
-    '{web:{ip:["0.0.0.0"],port:3000},dns:{ip:["0.0.0.0"],port:53},YourVibix:$u,password:$p}' >"$f"
+    '{web:{ip:["0.0.0.0"],port:3000},dns:{ip:["0.0.0.0"],port:53},username:$u,password:$p}' >"$f"
   ag_call POST /control/install/configure "$f"
 }
 
@@ -2337,7 +2339,8 @@ run_tests() {
 }
 
 wait_for_tests() {
-  local timeout_s=${1:-60} deadline=$((SECONDS + timeout_s))
+  local timeout_s=${1:-60}
+  local deadline=$((SECONDS + timeout_s))
   while ((SECONDS < deadline)); do
     if t_containers && t_dns && t_dot && t_sni && t_deny; then
       run_tests
@@ -3183,9 +3186,9 @@ sync_one_source() { # sync_one_source ID DRY_RUN FORCE NOTIFY_SHRINK
   compute_sync_diff "$id" "$parsed" "$first_sync" "$is_migrate" "$cand"
   SYNC_DIFF_FILE="$cand/diff.txt"
 
-  local op np ap rp p_bef p_aft ob nb ab rb b_bef b_aft
+  local op np ap rp p_bef p_aft ob nb ab rb
   IFS=$'\t' read -r op np ap rp p_bef p_aft <"$cand/stat_p.txt"
-  IFS=$'\t' read -r ob nb ab rb b_bef b_aft <"$cand/stat_b.txt"
+  IFS=$'\t' read -r ob nb ab rb _ <"$cand/stat_b.txt"
 
   local old_all=$((op + ob)) new_all=$((np + nb))
   local add_all=$((ap + ab)) rem_all=$((rp + rb))
@@ -3232,7 +3235,7 @@ sync_one_source() { # sync_one_source ID DRY_RUN FORCE NOTIFY_SHRINK
 
   # Снимок состояния ДО применения (для отката) + снимок для apply_runtime
   local snap_id
-  snap_id=$(save_sync_snapshot "$id" "$cand/diff.txt")
+  snap_id=$(save_sync_snapshot "$id" "$SYNC_DIFF_FILE")
   snapshot_lists "$WORK/snap"
 
   mv "$cand/proxy.txt" "$BASE_DIR/proxy_domains.txt"
@@ -3665,7 +3668,8 @@ do_backup() {
 
 backup_before_wipe() {
   local cancel_msg=${1:-"Удаление отменено."}
-  local out="/root/ibradns-backup-$(date +%F_%H%M).tar.gz.enc"
+  local out
+  out="/root/ibradns-backup-$(date +%F_%H%M).tar.gz.enc"
   local pass_out="${out%.tar.gz.enc}.pass"
   do_backup "$out"
   install -m 600 "$BASE_DIR/backup.pass" "$pass_out"
@@ -3756,7 +3760,8 @@ backup_is_ibradns() { # backup_is_ibradns АРХИВ
 
 # Старая установка (ibradns или smartdns) не удаляется, а переносится в /root — откат остаётся возможен
 stash_old_install() {
-  local dst="/root/ibradns-old-$(date +%F_%H%M%S)"
+  local dst
+  dst="/root/ibradns-old-$(date +%F_%H%M%S)"
   mkdir -p "$dst"
   docker rm -f sniproxy adguardhome >>"$LOG" 2>&1 || true
   remove_bot_unit; remove_monitor; remove_hooks
@@ -3864,7 +3869,7 @@ do_self_update() { # --self-update [URL] [--force]
       *) url=$1; custom=1; shift ;;
     esac
   done
-  if ((!custom)) && [[ $REPO_SLUG == YourVibix/* ]]; then
+  if ((!custom)) && [[ $REPO_SLUG == USERNAME/* ]]; then
     die "Репозиторий для автообновления не задан (REPO_SLUG=$REPO_SLUG). Укажите URL: sudo ibradns --self-update https://raw.githubusercontent.com/<user>/ibradns/main/ibradns.sh"
   fi
   valid_http_url "$url" || die "Некорректный URL для обновления: $url"
@@ -5080,7 +5085,8 @@ bot_send_profiles() {
 }
 
 bot_backup() {
-  local out="$WORK/ibradns-backup-$(date +%F_%H%M).tar.gz.enc"
+  local out
+  out="$WORK/ibradns-backup-$(date +%F_%H%M).tar.gz.enc"
   make_backup "$out"
   tg_send_file "$out" "💾 Зашифрованная резервная копия. Пароль: sudo ibradns --backup-pass (на сервере). Храните его отдельно."
   rm -f "$out"
