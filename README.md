@@ -2,42 +2,57 @@
 
 [![Version](https://img.shields.io/badge/version-2.6-blue)](https://github.com/YourVibix/ibradns/releases)
 [![OS](https://img.shields.io/badge/OS-Ubuntu%2022.04%2F24.04%20%7C%20Debian%2012-orange)](#требования)
-[![ShellCheck](https://github.com/YourVibix/ibradns/actions/workflows/ci.yml/badge.svg)](https://github.com/YourVibix/ibradns/actions/workflows/ci.yml)
+[![CI](https://github.com/YourVibix/ibradns/actions/workflows/ci.yml/badge.svg)](https://github.com/YourVibix/ibradns/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-Свой **Smart DNS (DoT + DoH) + SNI-прокси** на VPS в одном Bash-скрипте.  
-Поднимает **AdGuard Home** и **Nginx** в Docker, выпускает TLS-сертификат Let's Encrypt с бесшовным продлением, настраивает правила перезаписи DNS и даёт управление через CLI-меню или **Telegram-бота**.
+Свой **Smart DNS (DoT/DoH) + SNI-прокси** на VPS в одном Bash-скрипте — для стабильной работы **Gemini, ChatGPT, Claude, NotebookLM, Cursor, Spotify** и других зарубежных сервисов **без постоянного VPN**.
+
+Подключаете один раз в настройках телефона, ПК или роутера: нужные сервисы открываются через ваш VPS, а весь остальной трафик (обычные сайты, банки, госуслуги, YouTube) идёт напрямую на полной скорости.
+
+---
+
+## Что работает из коробки
+
+Встроенный список подобран точечно — только нужные домены и их служебные API, без проксирования лишнего трафика:
+
+| Категория | Сервисы |
+| :--- | :--- |
+| **ИИ-сервисы** | **Gemini** (+ AI Studio, NotebookLM, Labs, Jules), **ChatGPT** (+ OpenAI, Sora), **Claude** (+ Anthropic), **Grok** (xAI), **Perplexity**, **Microsoft Copilot**, **ElevenLabs** |
+| **Разработка и работа** | **Cursor**, **Windsurf**, **Codeium**, **GitHub Copilot**, **JetBrains AI**, **Docker Hub**, **Figma**, **Notion**, **Miro**, **Canva**, **DeepL**, **Grammarly** |
+| **Музыка** | **Spotify** |
+
+> Любой другой сайт добавляется одной командой (`sudo ibradns --add-domain example.com`) или просто отправкой домена в Telegram-бота. Скрипт предупредит, если попытаться добавить «тяжёлый» корень вроде `google.com` или российские сервисы.
 
 ---
 
 ## Возможности
 
-- **DoT (853) + DoH (443) + SNI-прокси (443)** — проксирует только выбранные домены, посторонние SNI сбрасываются.
-- **Быстрый откат HTTP/3 и ECH** — для проксируемых доменов заглушаются записи `HTTPS/SVCB` (Type 64/65), а в UFW добавляется `REJECT 443/udp`.
-- **Готовый список сервисов** — ChatGPT, Claude, Gemini, NotebookLM, Grok, Perplexity, Cursor, JetBrains, Figma, Spotify и др.
+- **AdGuard Home + Nginx в Docker** — DoT (`853/tcp`), DoH (`443/tcp`) и SNI-прокси (`443/tcp`) по строгому белому списку доменов; посторонние SNI сбрасываются.
+- **Стабильная работа без зависаний на QUIC/ECH** — для проксируемых доменов заглушаются DNS-записи `HTTPS/SVCB` (Type 64/65), а в UFW добавляется `REJECT 443/udp` для мгновенного перехода на HTTP/2.
+- **Автоматический TLS (Let's Encrypt)** — выпуск и бесшовное продление сертификата через webroot без остановки прокси.
 - **Синхронизация внешних списков** — автообновление по таймеру, защита от случайного сжатия списка (`SYNC_MAX_SHRINK`) и откат по снимкам.
-- **Блокировка рекламы** — ручной список + подписки AdGuard Home с защитой проксируемых доменов от ложного блока.
-- **Персональные клиенты и защита от сканеров** — отдельные DoH-ссылки и `.mobileconfig` профили для iPhone/Mac с мгновенным отзывом, скрытие публичного `/dns-query`, rate limit для DoT.
+- **Блокировка рекламы** — ручной список + подписки AdGuard Home с автоматической защитой проксируемых ИИ-сервисов от ложной блокировки.
+- **Персональный доступ для друзей и защита от сканеров** — отдельные DoH-ссылки и профили `.mobileconfig` для iPhone/Mac с мгновенным отзывом, скрытие публичного `/dns-query`, rate limit для DoT.
 - **Telegram-бот без зависимостей** — работает на `bash + curl + jq`, привязывается к владельцу одноразовым кодом.
-- **Эксплуатация без боли** — сторож (watchdog каждые 5 мин, мониторинг OOM/RAM/диска/сертификата), шифрованные AES-256 бэкапы и перенос на новый VPS, автооткат при неудачном обновлении Docker-образов.
+- **Надёжная эксплуатация** — сторож (проверки каждые 5 мин, контроль OOM/RAM/диска/сертификата), шифрованные AES-256 бэкапы для переноса на другой VPS и автооткат при неудачном обновлении Docker-образов.
 
 ---
 
 ## Требования
 
-- **VPS** с Ubuntu 22.04 / 24.04 или Debian 12 *(Ubuntu 20.04 и Debian 11 — best effort)*.
-- **Домен** с A-записью, указывающей на IPv4 вашего VPS (подойдёт бесплатный поддомен, например DuckDNS).
-- **Свободные и открытые порты**: `80/tcp`, `443/tcp`, `853/tcp` (и закрытый снаружи `3000/tcp`).
+- **Зарубежный VPS** с Ubuntu 22.04 / 24.04 или Debian 12 *(Ubuntu 20.04 и Debian 11 — best effort)*.
+- **Домен** с A-записью на IPv4 вашего VPS *(подойдёт бесплатный поддомен, например DuckDNS)*.
+- **Открытые порты**: `80/tcp`, `443/tcp`, `853/tcp` *(панель `3000/tcp` наружу не публикуется)*.
 
 ---
 
 ## Быстрая установка
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/YourVibix/ibradns/main/ibradns.sh -o ibradns.sh && sudo bash ibradns.sh
+curl -fsSL [https://raw.githubusercontent.com/YourVibix/ibradns/main/ibradns.sh](https://raw.githubusercontent.com/YourVibix/ibradns/main/ibradns.sh) -o ibradns.sh && sudo bash ibradns.sh
 ```
 
-> После установки скрипт доступен из любой директории командой **`sudo ibradns`**.
+> После установки скрипт доступен из любой папки командой **`sudo ibradns`**.
 
 ### Установка без вопросов (по конфигу)
 
@@ -52,12 +67,12 @@ sudo bash ibradns.sh --config ibradns.conf --yes
 
 ## Подключение устройств
 
-После установки скрипт выведет готовые настройки и соберёт профили:
+После установки скрипт покажет готовые данные и создаст профили:
 
 | Устройство | Как подключить |
 | :--- | :--- |
 | **Android 9+** | Настройки → Сеть → Частный DNS → `dns.example.com` |
-| **iPhone / Mac** | Профили `.mobileconfig` из `/opt/ibradns/profiles/` (или `/profile` в Telegram-боте) |
+| **iPhone / Mac** | Профили `.mobileconfig` из `/opt/ibradns/profiles/` *(или `/profile` в Telegram-боте)* |
 | **Браузеры (DoH)** | `https://dns.example.com/dns-query` *(или секретный URL)* |
 | **Роутер Keenetic** | Интернет-фильтр → DNS → DoT: `tls://dns.example.com` |
 
@@ -94,7 +109,7 @@ sudo bash ibradns.sh --config ibradns.conf --yes
   ssh -L 3000:127.0.0.1:3000 root@IP_ВАШЕГО_VPS
   ```
 - Бэкапы шифруются **AES-256-CBC (PBKDF2, 200 000 итераций)**; токен Telegram-бота и пароль шифрования в архив не попадают. Посмотреть пароль: `sudo ibradns --backup-pass`.
-- Рекомендуется сразу включить защиту от публичных сканеров:
+- После установки рекомендуется закрыть публичный путь DoH и включить лимит DoT:
   ```bash
   sudo ibradns --doh-secret on && sudo ibradns --ratelimit 30
   ```
