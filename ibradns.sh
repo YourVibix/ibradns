@@ -16,11 +16,9 @@
 set -o pipefail
 export LANG=C.UTF-8 LC_ALL=C.UTF-8
 
-readonly IBR_VERSION="2.6"
+readonly IBR_VERSION="2.7"
 readonly AUTHOR="@ibra_ov"
 readonly AUTHOR_URL="t.me/ibra_ov"
-readonly REPO_SLUG="${IBRADNS_REPO:-YourVibix/ibradns}"
-readonly REPO_RAW_URL="${IBRADNS_UPDATE_URL:-https://raw.githubusercontent.com/${REPO_SLUG}/main/ibradns.sh}"
 
 # BASE_DIR переопределяется только для тестов (IBRADNS_BASE); в обычном режиме — /opt/ibradns
 BASE_DIR="${IBRADNS_BASE:-/opt/ibradns}"
@@ -104,12 +102,13 @@ title() {
 }
 
 banner() {
-  local ver="v$IBR_VERSION"
   printf '%s' "$CYN$BLD"
-  printf '  ╔════════════════════════════════════════════════════════════╗\n'
-  printf '  ║   ibradns  •  DoT + DoH + SNI-прокси          %10s   ║\n' "$ver"
-  printf '  ║   AdGuard Home + Nginx  •  %s  •  %-18s ║\n' "$AUTHOR" "$AUTHOR_URL"
-  printf '  ╚════════════════════════════════════════════════════════════╝\n'
+  cat <<EOF
+  ╔════════════════════════════════════════════════════════════╗
+  ║   ibradns  •  DoT + DoH + SNI-прокси                v2.7   ║
+  ║   AdGuard Home + Nginx  •  @ibra_ov  •  t.me/ibra_ov       ║
+  ╚════════════════════════════════════════════════════════════╝
+EOF
   printf '%s\n' "$RST"
 }
 
@@ -127,12 +126,12 @@ ${BLD}Установка${RST}
   --gen-config                 вывести шаблон файла настроек
   --reinstall                  снести и поставить заново
   --upgrade                    обновить конфиги и компоненты существующей установки
-  --self-update [URL] [--force] обновить сам скрипт ibradns с GitHub
   --restore ФАЙЛ               восстановление из резервной копии (в т.ч. на новом сервере)
   --uninstall                  удалить
 
 ${BLD}Домены${RST}
   --status                     состояние и самодиагностика
+  --stats                      статистика DNS за 24 часа (запросы, реклама, клиенты, топы)
   --test                       проверить каждый домен из списка
   --list-domains               показать список проксируемых доменов
   --add-domain ДОМЕН...        добавить (example.com — с поддоменами, =a.example.com — только точное имя)
@@ -156,8 +155,9 @@ ${BLD}Блокировки рекламы/трекеров и подписки A
 
 ${BLD}Доступ, клиенты и защита от сканеров${RST}
   --clients                    список выданных DoH-клиентов и статус защиты
-  --client-add ИМЯ             выдать персональный DoH-доступ и профиль .mobileconfig
+  --client-add ИМЯ [СРОК]      выдать DoH-доступ (напр. --client-add Антон 7d)
   --client-remove ID|ИМЯ       отозвать персональный DoH-доступ
+  --clients-prune              отозвать просроченные временные доступы
   --doh-secret РЕЖИМ           on | off | rotate | public-on | public-off
   --ratelimit N                лимит запросов DoT в сек (0 — выкл, например 30)
 
@@ -365,6 +365,19 @@ parse_every_secs() {
     m) echo $((num * 60)) ;;
     h) echo $((num * 3600)) ;;
     d) echo $((num * 86400)) ;;
+  esac
+}
+
+parse_ttl_secs() { # parse_ttl_secs 30m|12h|7d|2w (поддерживает и русские м/ч/д/н)
+  local e=${1,,} num unit
+  [[ $e =~ ^([0-9]+)(m|h|d|w|м|ч|д|н)$ ]] || return 1
+  num=$((10#${BASH_REMATCH[1]})); unit=${BASH_REMATCH[2]}
+  ((num > 0)) || return 1
+  case $unit in
+    m|м) echo $((num * 60)) ;;
+    h|ч) echo $((num * 3600)) ;;
+    d|д) echo $((num * 86400)) ;;
+    w|н) echo $((num * 604800)) ;;
   esac
 }
 
@@ -633,11 +646,8 @@ os_check() {
   [[ -r $OS_RELEASE_FILE ]] || die "Не удалось определить ОС."
   # os-release читаем в подоболочке: его переменные (в т.ч. VERSION) не должны попадать в наш код
   local os_id os_ver os_pretty
-  # shellcheck disable=SC1090
   os_id=$(. "$OS_RELEASE_FILE" && printf '%s' "${ID:-}")
-  # shellcheck disable=SC1090
   os_ver=$(. "$OS_RELEASE_FILE" && printf '%s' "${VERSION_ID:-}")
-  # shellcheck disable=SC1090
   os_pretty=$(. "$OS_RELEASE_FILE" && printf '%s' "${PRETTY_NAME:-}")
   case "$os_id:$os_ver" in
     ubuntu:22.04|ubuntu:24.04|debian:12) ok "ОС: $os_pretty" ;;
@@ -1148,15 +1158,8 @@ sync_builtin_companions() {
       fi
     done
   }
-  _sync_group '\.?gemini\.google\.com' \
-    .gemini.google .bard.google.com .geminiweb-pa.clients6.google.com .geminiweb-pa.googleapis.com \
-    .proactivebackend-pa.googleapis.com .alkalimining-pa.googleapis.com .alkalimakersuite-pa.clients6.google.com \
-    .robinfrontend-pa.googleapis.com .waa-pa.clients6.google.com .jnn-pa.googleapis.com \
-    .one.google.com .gemini.gstatic.com www.gstatic.com .cloudcode-pa.googleapis.com
-  _sync_group '\.?notebooklm\.google\.com' \
-    .notebooklm.google .notebook.google.com .notebook.google .labs.google.com \
-    .notebooklm-pa.googleapis.com .notebooklm.googleapis.com \
-    .labstailwind.pa.googleapis.com .tailwind-pa.googleapis.com .aisandbox-pa.googleapis.com
+  _sync_group '\.?gemini\.google\.com'     .gemini.google .bard.google.com .geminiweb-pa.clients6.google.com .geminiweb-pa.googleapis.com     .proactivebackend-pa.googleapis.com .alkalimining-pa.googleapis.com .alkalimakersuite-pa.clients6.google.com     .robinfrontend-pa.googleapis.com .waa-pa.clients6.google.com .jnn-pa.googleapis.com     .one.google.com .gemini.gstatic.com www.gstatic.com .cloudcode-pa.googleapis.com
+  _sync_group '\.?notebooklm\.google\.com'     .notebooklm.google .notebook.google.com .notebook.google .labs.google.com     .notebooklm-pa.googleapis.com .notebooklm.googleapis.com     .labstailwind.pa.googleapis.com .tailwind-pa.googleapis.com .aisandbox-pa.googleapis.com
   _sync_group '\.?claude\.ai' .claude.site
   _sync_group '\.?notion\.so' .notion.site .notion.com .notion-static.com
   _sync_group '\.?copilot\.microsoft\.com' .copilot.cloud.microsoft sydney.bing.com
@@ -1282,15 +1285,55 @@ html_escape() {
   printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'
 }
 
-gen_doh_map() { # gen_doh_map [ПУТЬ_ВЫВОДА]
-  local out=${1:-"$BASE_DIR/nginx/doh_tokens.map"}
+translit_ru() {
+  local s=${1,,}
+  s=${s//а/a}; s=${s//б/b}; s=${s//в/v}; s=${s//г/g}; s=${s//д/d}; s=${s//е/e}; s=${s//ё/e}
+  s=${s//ж/zh}; s=${s//з/z}; s=${s//и/i}; s=${s//й/y}; s=${s//к/k}; s=${s//л/l}; s=${s//м/m}
+  s=${s//н/n}; s=${s//о/o}; s=${s//п/p}; s=${s//р/r}; s=${s//с/s}; s=${s//т/t}; s=${s//у/u}
+  s=${s//ф/f}; s=${s//х/h}; s=${s//ц/ts}; s=${s//ч/ch}; s=${s//ш/sh}; s=${s//щ/sch}
+  s=${s//ъ/}; s=${s//ы/y}; s=${s//ь/}; s=${s//э/e}; s=${s//ю/yu}; s=${s//я/ya}
+  printf '%s' "$s"
+}
+
+valid_client_id() { [[ $1 =~ ^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$ ]]; }
+
+client_slug() {
+  local s tok=${2:-}
+  s=$(translit_ru "$1")
+  s=$(printf '%s' "$s" | tr -cs 'a-z0-9-' '-' | sed 's/^-*//; s/-*$//')
+  s=${s:0:28}
+  s=$(printf '%s' "$s" | sed 's/-*$//')
+  if [[ -n $s ]]; then printf '%s' "$s"
+  elif [[ -n $tok ]]; then printf 'c-%s' "${tok:0:8}"
+  else printf 'client'; fi
+}
+
+win11_ps_cmd() { # win11_ps_cmd DOH_URL
+  local u=$1
+  printf "\$ip='%s'; \$u='%s'; Remove-DnsClientDohServerAddress \$ip -EA 0; Add-DnsClientDohServerAddress \$ip -DohTemplate \$u -AllowFallbackToUdp \$false -AutoUpgrade \$true; Get-NetAdapter | Where-Object Status -eq Up | Set-DnsClientServerAddress -ServerAddresses \$ip" "$VPS_IP" "$u"
+}
+
+gen_doh_map() { # gen_doh_map [ПУТЬ_ВЫВОДА] — формат «ТОКЕН ClientID;» для AdGuard /dns-query/<ClientID>
+  local out=${1:-"$BASE_DIR/nginx/doh_tokens.map"} now
+  now=$(date +%s)
   mkdir -p "$(dirname "$out")"
   {
-    [[ -n ${DOH_SECRET:-} && $DOH_SECRET =~ ^[A-Za-z0-9_-]{8,64}$ ]] && printf '%s 1;\n' "$DOH_SECRET"
+    [[ -n ${DOH_SECRET:-} && $DOH_SECRET =~ ^[A-Za-z0-9_-]{8,64}$ ]] && printf '%s owner;\n' "$DOH_SECRET"
     if [[ -f $DOH_CLIENTS_FILE ]]; then
-      awk -F'\t' 'NF >= 1 && $1 ~ /^[A-Za-z0-9_-]+$/ { if (length($1) >= 8 && length($1) <= 64) print $1, "1;" }' "$DOH_CLIENTS_FILE"
+      local tok name created exp cid
+      while IFS=$'\t' read -r tok name created exp cid; do
+        [[ -n $tok && $tok =~ ^[A-Za-z0-9_-]{8,64}$ ]] || continue
+        if [[ ${exp:-0} =~ ^[0-9]+$ && ${exp:-0} -gt 0 && ${exp:-0} -le now ]]; then
+          continue
+        fi
+        if ! valid_client_id "${cid:-}"; then
+          cid=$(client_slug "$name" "$tok")
+          [[ $cid == owner ]] && cid="c-owner-${tok:0:4}"
+        fi
+        printf '%s %s;\n' "$tok" "$cid"
+      done <"$DOH_CLIENTS_FILE"
     fi
-  } | awk '!seen[$0]++' >"$out"
+  } | awk '!seen[$1]++' >"$out"
   chmod 644 "$out"
 }
 
@@ -1335,12 +1378,12 @@ EOF
     if ((ENABLE_DOH)); then
       cat <<'EOF'
 
-    map $doh_tok $doh_allowed {
-        default 0;
+    map $doh_tok $doh_cid {
+        default "";
         include /etc/nginx/doh_tokens.map;
     }
 
-    # DoH: TLS терминируется здесь; наружу отдаются секретные пути /<токен>/dns-query (и /dns-query, если DOH_PUBLIC=1).
+    # DoH: TLS терминируется здесь; /<токен>/dns-query проксируется в AdGuard с ClientID (/dns-query/<имя>).
     # Внутренний хоп обязателен: иначе панель AdGuard отвечала бы на том же HTTPS-порту.
     server {
         listen 127.0.0.1:8444 ssl;
@@ -1351,10 +1394,10 @@ EOF
         ssl_protocols TLSv1.2 TLSv1.3;
         location ~ "^/([A-Za-z0-9_-]{8,64})/dns-query(/|$)" {
             set $doh_tok $1;
-            if ($doh_allowed = 0) { return 404; }
+            if ($doh_cid = "") { return 404; }
             resolver 127.0.0.11 valid=10s ipv6=off;
             set $ag_upstream "adguardhome:1443";
-            proxy_pass https://$ag_upstream/dns-query$is_args$args;
+            proxy_pass https://$ag_upstream/dns-query/$doh_cid$is_args$args;
             proxy_ssl_verify off;
             proxy_ssl_server_name on;
             proxy_ssl_name __DOMAIN__;
@@ -2000,11 +2043,7 @@ EOF
 }
 
 install_self() {
-  if [[ -f $SELF ]]; then
-    [[ $SELF != "$SELF_BIN" ]] && install -m 755 "$SELF" "$SELF_BIN"
-  elif [[ ! -x $SELF_BIN ]]; then
-    warn "Скрипт запущен не из файла — команда sudo ibradns не установлена. Скачайте ibradns.sh на диск и запустите снова."
-  fi
+  if [[ -f $SELF ]] && [[ $SELF != "$SELF_BIN" ]]; then install -m 755 "$SELF" "$SELF_BIN"; fi
   install_logrotate
 }
 
@@ -2109,6 +2148,14 @@ fi
 if running sniproxy; then
   tls_probe 127.0.0.1 443 "$TEST_DOMAIN" || add_issue "sni" "SNI-прокси не отвечает для $TEST_DOMAIN"
 fi
+# Автоотзыв истёкших временных DoH-доступов
+if [ -s "$BASE_DIR/doh_clients.conf" ] && [ -x /usr/local/sbin/ibradns ]; then
+  now_ts=$(date +%s)
+  if awk -F'\t' -v now="$now_ts" '($4+0) > 0 && ($4+0) <= now { found=1; exit } END { exit !found }' "$BASE_DIR/doh_clients.conf"; then
+    /usr/local/sbin/ibradns --clients-prune --quiet >/dev/null 2>&1 || true
+  fi
+fi
+
 if [ "${ENABLE_DOH:-1}" = 1 ] && running sniproxy && running adguardhome; then
   doh_ep="https://$DOMAIN/dns-query"
   [ -n "${DOH_SECRET:-}" ] && doh_ep="https://$DOMAIN/$DOH_SECRET/dns-query"
@@ -2339,8 +2386,7 @@ run_tests() {
 }
 
 wait_for_tests() {
-  local timeout_s=${1:-60}
-  local deadline=$((SECONDS + timeout_s))
+  local timeout_s=${1:-60} deadline=$((SECONDS + timeout_s))
   while ((SECONDS < deadline)); do
     if t_containers && t_dns && t_dot && t_sni && t_deny; then
       run_tests
@@ -2445,6 +2491,48 @@ do_status() {
   else info "Telegram-бот: не запущен (sudo ibradns --bot)"; fi
   echo
   run_tests && ok "Всё работает" || warn "Есть проблемы — см. выше"
+}
+
+do_stats() {
+  require_installed; ag_login
+  ag_call GET /control/stats || die "Не удалось получить статистику AdGuard (HTTP $AG_CODE)"
+  local total blocked pct avg_ms
+  total=$(jq -r '.num_dns_queries // 0' <<<"$AG_BODY" 2>/dev/null)
+  blocked=$(jq -r '.num_blocked_filtering // 0' <<<"$AG_BODY" 2>/dev/null)
+  pct=$(jq -r 'if (.num_dns_queries // 0) > 0 then (((.num_blocked_filtering // 0) * 1000 / .num_dns_queries) | round / 10) else 0 end' <<<"$AG_BODY" 2>/dev/null)
+  avg_ms=$(jq -r '((.avg_processing_time // 0) * 1000 * 10 | round / 10)' <<<"$AG_BODY" 2>/dev/null)
+
+  echo "  ${BLD}Статистика DNS за 24 часа ($DOMAIN):${RST}"
+  info "Всего запросов: ${BLD}$total${RST}   Заблокировано: ${BLD}$blocked${RST} (${pct}%)   Средний ответ: ${BLD}${avg_ms} мс${RST}"
+  if [[ ${QUERYLOG:-day} == off && ${total:-0} == 0 ]]; then
+    warn "Статистика пуста (возможно, включён режим QUERYLOG=off)."
+  fi
+
+  local k v n
+  n=0
+  while IFS=$'\t' read -r k v; do
+    [[ -n $k ]] || continue
+    ((n == 0)) && echo && echo "  ${BLD}Топ клиентов:${RST}"
+    n=$((n + 1))
+    printf '    %d. %-30s %s\n' "$n" "$k" "$v"
+  done < <(jq -r '(.top_clients // [])[:5][] | to_entries[] | [.key, (.value | tostring)] | @tsv' <<<"$AG_BODY" 2>/dev/null)
+
+  n=0
+  while IFS=$'\t' read -r k v; do
+    [[ -n $k ]] || continue
+    ((n == 0)) && echo && echo "  ${BLD}Топ доменов:${RST}"
+    n=$((n + 1))
+    printf '    %d. %-35s %s\n' "$n" "$k" "$v"
+  done < <(jq -r '(.top_queried_domains // [])[:5][] | to_entries[] | [.key, (.value | tostring)] | @tsv' <<<"$AG_BODY" 2>/dev/null)
+
+  n=0
+  while IFS=$'\t' read -r k v; do
+    [[ -n $k ]] || continue
+    ((n == 0)) && echo && echo "  ${BLD}Топ блокировок:${RST}"
+    n=$((n + 1))
+    printf '    %d. %-35s %s\n' "$n" "$k" "$v"
+  done < <(jq -r '(.top_blocked_domains // [])[:5][] | to_entries[] | [.key, (.value | tostring)] | @tsv' <<<"$AG_BODY" 2>/dev/null)
+  return 0
 }
 
 # ═════════════════════════ списки ═════════════════════════
@@ -3186,9 +3274,9 @@ sync_one_source() { # sync_one_source ID DRY_RUN FORCE NOTIFY_SHRINK
   compute_sync_diff "$id" "$parsed" "$first_sync" "$is_migrate" "$cand"
   SYNC_DIFF_FILE="$cand/diff.txt"
 
-  local op np ap rp p_bef p_aft ob nb ab rb
+  local op np ap rp p_bef p_aft ob nb ab rb b_bef b_aft
   IFS=$'\t' read -r op np ap rp p_bef p_aft <"$cand/stat_p.txt"
-  IFS=$'\t' read -r ob nb ab rb _ <"$cand/stat_b.txt"
+  IFS=$'\t' read -r ob nb ab rb b_bef b_aft <"$cand/stat_b.txt"
 
   local old_all=$((op + ob)) new_all=$((np + nb))
   local add_all=$((ap + ab)) rem_all=$((rp + rb))
@@ -3235,7 +3323,7 @@ sync_one_source() { # sync_one_source ID DRY_RUN FORCE NOTIFY_SHRINK
 
   # Снимок состояния ДО применения (для отката) + снимок для apply_runtime
   local snap_id
-  snap_id=$(save_sync_snapshot "$id" "$SYNC_DIFF_FILE")
+  snap_id=$(save_sync_snapshot "$id" "$cand/diff.txt")
   snapshot_lists "$WORK/snap"
 
   mv "$cand/proxy.txt" "$BASE_DIR/proxy_domains.txt"
@@ -3352,25 +3440,95 @@ do_sync_run() {
 }
 
 # ═════════════════════════ Доступ, клиенты DoH, защита и swap ═════════════════════════
+# Формат doh_clients.conf (TSV): TOKEN  NAME  CREATED  EXPIRES_EPOCH(0=бессрочно)  CLIENT_ID
 doh_clients_ensure() {
   mkdir -p "$BASE_DIR" "$BASE_DIR/profiles/clients"
   [[ -f $DOH_CLIENTS_FILE ]] || { : >"$DOH_CLIENTS_FILE"; chmod 600 "$DOH_CLIENTS_FILE"; }
 }
 
-client_slug() {
-  local s=${1,,} tok=${2:-}
-  s=$(printf '%s' "$s" | tr -cs 'a-z0-9-' '-' | sed 's/^-//; s/-$//')
-  s=${s:0:24}
-  [[ -n $s ]] && printf '%s' "$s" || printf '%s' "${tok:0:8}"
+client_pick_cid() { # client_pick_cid ИМЯ ТОКЕН [ИСКЛ_ТОКЕН] → уникальный валидный AdGuard ClientID
+  local base cand n=2 tok=$2 skip_tok=${3:-}
+  base=$(client_slug "$1" "$tok")
+  [[ $base == owner ]] && base="user-owner"
+  cand=$base
+  local -A used=([owner]=1)
+  if [[ -s $DOH_CLIENTS_FILE ]]; then
+    local t nm cr ex ci
+    while IFS=$'\t' read -r t nm cr ex ci; do
+      [[ -n $t && $t != "$skip_tok" ]] || continue
+      [[ -n $ci ]] && used[$ci]=1
+    done <"$DOH_CLIENTS_FILE"
+  fi
+  while [[ -n ${used[$cand]:-} ]]; do
+    cand="${base:0:24}-${n}"
+    n=$((n + 1))
+  done
+  printf '%s' "$cand"
 }
 
-client_lookup() { # client_lookup ТОКЕН|ИМЯ → строка из doh_clients.conf
-  local q=$1 tok name created
-  [[ -s $DOH_CLIENTS_FILE ]] || return 1
-  while IFS=$'\t' read -r tok name created; do
+doh_clients_migrate() { # дозаполняет поля EXPIRES_EPOCH и CLIENT_ID у записей старого формата (3 колонки)
+  doh_clients_ensure
+  [[ -s $DOH_CLIENTS_FILE ]] || return 0
+  local need=0 tok name created exp cid
+  while IFS=$'\t' read -r tok name created exp cid; do
     [[ -n $tok ]] || continue
-    if [[ $tok == "$q" || ${name,,} == "${q,,}" ]]; then
-      printf '%s\t%s\t%s\n' "$tok" "$name" "$created"
+    if [[ -z $exp || ! $exp =~ ^[0-9]+$ ]] || ! valid_client_id "${cid:-}"; then
+      need=1; break
+    fi
+  done <"$DOH_CLIENTS_FILE"
+  ((need)) || return 0
+  local tmp="$DOH_CLIENTS_FILE.mig"
+  : >"$tmp"
+  local -A used=([owner]=1)
+  while IFS=$'\t' read -r tok name created exp cid; do
+    [[ -n $tok ]] || continue
+    [[ -n $exp && $exp =~ ^[0-9]+$ ]] || exp=0
+    if ! valid_client_id "${cid:-}" || [[ -n ${used[$cid]:-} ]]; then
+      local base n=2
+      base=$(client_slug "$name" "$tok")
+      [[ $base == owner ]] && base="user-owner"
+      cid=$base
+      while [[ -n ${used[$cid]:-} ]]; do cid="${base:0:24}-${n}"; n=$((n + 1)); done
+    fi
+    used[$cid]=1
+    printf '%s\t%s\t%s\t%s\t%s\n' "$tok" "$name" "${created:-—}" "$exp" "$cid" >>"$tmp"
+  done <"$DOH_CLIENTS_FILE"
+  mv "$tmp" "$DOH_CLIENTS_FILE"
+  chmod 600 "$DOH_CLIENTS_FILE"
+}
+
+fmt_client_exp() { # fmt_client_exp EXPIRES_EPOCH [short|full]
+  local exp=${1:-0} style=${2:-short} now rem d h m dt
+  if [[ -z $exp || ! $exp =~ ^[0-9]+$ || $exp -eq 0 ]]; then
+    printf 'бессрочно'
+    return 0
+  fi
+  now=$(date +%s)
+  rem=$((exp - now))
+  if ((rem <= 0)); then
+    printf 'истёк'
+    return 0
+  fi
+  dt=$(date -d "@$exp" '+%d.%m %H:%M' 2>/dev/null || echo "?")
+  d=$((rem / 86400)); h=$(( (rem % 86400) / 3600 )); m=$(( (rem % 3600) / 60 ))
+  local left=""
+  if ((d > 0)); then left="${d}д ${h}ч"
+  elif ((h > 0)); then left="${h}ч ${m}м"
+  elif ((m > 0)); then left="${m}м"
+  else left="<1м"; fi
+  if [[ $style == full ]]; then printf 'до %s (осталось %s)' "$dt" "$left"
+  else printf 'до %s (%s)' "$dt" "$left"; fi
+}
+
+client_lookup() { # client_lookup ТОКЕН|ИМЯ|CID → 5-колоночная строка из doh_clients.conf
+  local q=$1 tok name created exp cid
+  [[ -s $DOH_CLIENTS_FILE ]] || return 1
+  while IFS=$'\t' read -r tok name created exp cid; do
+    [[ -n $tok ]] || continue
+    [[ -n $exp && $exp =~ ^[0-9]+$ ]] || exp=0
+    valid_client_id "${cid:-}" || cid=$(client_slug "$name" "$tok")
+    if [[ $tok == "$q" || ${name,,} == "${q,,}" || ${cid,,} == "${q,,}" ]]; then
+      printf '%s\t%s\t%s\t%s\t%s\n' "$tok" "$name" "$created" "$exp" "$cid"
       return 0
     fi
   done <"$DOH_CLIENTS_FILE"
@@ -3419,10 +3577,10 @@ gen_client_profile() { # gen_client_profile ТОКЕН ИМЯ → печатае
 
 do_clients() {
   require_installed; load_env
-  doh_clients_ensure
+  doh_clients_migrate
   local pub_s sec_s cnt
   [[ ${DOH_PUBLIC:-1} == 1 ]] && pub_s="${YLW}открыт (/dns-query)${RST}" || pub_s="${GRN}закрыт (404)${RST}"
-  [[ -n ${DOH_SECRET:-} ]] && sec_s="${GRN}включён${RST} ($(doh_url))" || sec_s="${DIM}не задан${RST}"
+  [[ -n ${DOH_SECRET:-} ]] && sec_s="${GRN}включён${RST} ($(doh_url))  [ClientID: owner]" || sec_s="${DIM}не задан${RST}"
   echo "  ${BLD}Защита и доступы DoH / DoT${RST}"
   info "Публичный /dns-query: $pub_s"
   info "Секретный DoH владельца: $sec_s"
@@ -3431,54 +3589,78 @@ do_clients() {
   cnt=$(awk 'NF' "$DOH_CLIENTS_FILE" | wc -l)
   echo "  ${BLD}Выданные DoH-клиенты ($cnt):${RST}"
   if ((cnt == 0)); then
-    info "Клиентов нет. Выдать доступ: sudo ibradns --client-add ИМЯ"
+    info "Клиентов нет. Выдать доступ: sudo ibradns --client-add ИМЯ [7d]"
     return 0
   fi
-  local tok name created i=0
-  while IFS=$'\t' read -r tok name created; do
+  local tok name created exp cid exp_s i=0
+  while IFS=$'\t' read -r tok name created exp cid; do
     [[ -n $tok ]] || continue
     i=$((i + 1))
-    printf '    %d. %s%s%s  [%s]  выдан: %s\n' "$i" "$BLD" "$name" "$RST" "${tok:0:8}…" "${created:-—}"
+    exp_s=$(fmt_client_exp "${exp:-0}" short)
+    printf '    %d. %s%s%s  [ID: %s]  выдан: %s  срок: %s\n' "$i" "$BLD" "$name" "$RST" "${cid:-?}" "${created:-—}" "$exp_s"
     printf '       %s%s%s\n' "$DIM" "$(doh_url "$tok")" "$RST"
   done <"$DOH_CLIENTS_FILE"
   return 0
 }
 
-do_client_add() { # --client-add ИМЯ…
+do_client_add() { # --client-add ИМЯ [--ttl 7d | 7d]
   require_installed; load_env; need_docker
   ((ENABLE_DOH)) || die "DoH выключен в настройках (ENABLE_DOH=0)."
-  local name; name=$(norm_source_name "$*")
-  [[ -n $name ]] || die "Укажите имя клиента:  --client-add Иван"
-  doh_clients_ensure
+  local ttl="" ttl_secs=0 exp=0
+  local -a name_parts=()
+  while (($#)); do
+    case $1 in
+      --ttl) [[ -n ${2:-} ]] || die "--ttl требует срок (напр. 12h, 7d, 2w)"; ttl=$2; shift 2 ;;
+      *) name_parts+=("$1"); shift ;;
+    esac
+  done
+  if [[ -z $ttl && ${#name_parts[@]} -ge 2 ]]; then
+    local last_idx=$(( ${#name_parts[@]} - 1 ))
+    if parse_ttl_secs "${name_parts[$last_idx]}" >/dev/null 2>&1; then
+      ttl=${name_parts[$last_idx]}
+      unset 'name_parts[$last_idx]'
+    fi
+  fi
+  local name; name=$(norm_source_name "${name_parts[*]}")
+  [[ -n $name ]] || die "Укажите имя клиента:  --client-add Антон [7d]"
+  if [[ -n $ttl ]]; then
+    ttl_secs=$(parse_ttl_secs "$ttl") || die "Некорректный срок «$ttl» (примеры: 30m, 12h, 7d, 2w)"
+    exp=$(( $(date +%s) + ttl_secs ))
+  fi
+
+  doh_clients_migrate
   if client_lookup "$name" >/dev/null 2>&1; then
     die "Клиент с именем «$name» уже существует (отозвать: --client-remove \"$name\")."
   fi
-  local tok created prof
+  local tok created cid prof url
   tok=$(gen_doh_token)
   created=$(date '+%F %H:%M')
+  cid=$(client_pick_cid "$name" "$tok")
   cp -a "$DOH_CLIENTS_FILE" "$WORK/doh_clients.bak"
-  printf '%s\t%s\t%s\n' "$tok" "$name" "$created" >>"$DOH_CLIENTS_FILE"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$tok" "$name" "$created" "$exp" "$cid" >>"$DOH_CLIENTS_FILE"
   chmod 600 "$DOH_CLIENTS_FILE"
   if ! doh_apply_runtime 0; then
     cp -a "$WORK/doh_clients.bak" "$DOH_CLIENTS_FILE"
     return 1
   fi
   prof=$(gen_client_profile "$tok" "$name")
+  url=$(doh_url "$tok")
   printf '%s' "$tok" >"$WORK/last_client_tok"
   printf '%s' "$prof" >"$WORK/last_client_prof"
-  ok "Доступ выдан для «$name»"
-  info "DoH URL: $(doh_url "$tok")"
+  ok "Доступ выдан для «$name» (ClientID: $cid, срок: $(fmt_client_exp "$exp" full))"
+  info "DoH URL: $url"
   info "Профиль iOS/Mac: $prof"
+  info "Windows 11 (PowerShell от администратора): $(win11_ps_cmd "$url")"
 }
 
-do_client_remove() { # --client-remove ТОКЕН|ИМЯ
+do_client_remove() { # --client-remove ТОКЕН|ИМЯ|CID
   require_installed; load_env; need_docker
   local q; q=$(norm_source_name "$*")
-  [[ -n $q ]] || die "Укажите имя или токен клиента:  --client-remove ИМЯ"
+  [[ -n $q ]] || die "Укажите имя, ClientID или токен клиента:  --client-remove ИМЯ"
   doh_clients_ensure
-  local row tok name created
+  local row tok name created exp cid
   row=$(client_lookup "$q") || die "Клиент не найден: $q"
-  IFS=$'\t' read -r tok name created <<<"$row"
+  IFS=$'\t' read -r tok name created exp cid <<<"$row"
   cp -a "$DOH_CLIENTS_FILE" "$WORK/doh_clients.bak"
   awk -F'\t' -v t="$tok" '$1 != t' "$DOH_CLIENTS_FILE" >"$DOH_CLIENTS_FILE.new" \
     && mv "$DOH_CLIENTS_FILE.new" "$DOH_CLIENTS_FILE"
@@ -3489,6 +3671,60 @@ do_client_remove() { # --client-remove ТОКЕН|ИМЯ
   fi
   rm -f "$BASE_DIR/profiles/clients/"*"-${tok:0:6}.mobileconfig" 2>/dev/null || true
   ok "Доступ отозван: $name (ссылка больше не работает — 404)"
+}
+
+do_clients_prune() { # --clients-prune [--quiet] — автоматический отзыв истёкших временных ключей
+  local quiet=0
+  [[ ${1:-} == --quiet ]] && quiet=1
+  is_installed || return 0
+  if ((quiet)); then
+    mkdir -p "$(dirname "$LOCK_FILE")"
+    exec 9>"$LOCK_FILE"
+    flock -n 9 || return 0
+    LOCK_HELD=1
+  else
+    take_lock
+  fi
+  load_env; need_docker
+  doh_clients_ensure
+  [[ -s $DOH_CLIENTS_FILE ]] || { ((quiet)) || info "Просроченных доступов нет."; return 0; }
+
+  local now tok name created exp cid
+  local -a expired_toks=() expired_names=()
+  now=$(date +%s)
+  while IFS=$'\t' read -r tok name created exp cid; do
+    [[ -n $tok ]] || continue
+    if [[ ${exp:-0} =~ ^[0-9]+$ && ${exp:-0} -gt 0 && ${exp:-0} -le now ]]; then
+      expired_toks+=("$tok")
+      expired_names+=("$name")
+    fi
+  done <"$DOH_CLIENTS_FILE"
+
+  if ((${#expired_toks[@]} == 0)); then
+    ((quiet)) || info "Просроченных доступов нет."
+    return 0
+  fi
+
+  cp -a "$DOH_CLIENTS_FILE" "$WORK/doh_clients.bak"
+  awk -F'\t' -v now="$now" '!(($4+0) > 0 && ($4+0) <= now)' "$DOH_CLIENTS_FILE" >"$DOH_CLIENTS_FILE.new" \
+    && mv "$DOH_CLIENTS_FILE.new" "$DOH_CLIENTS_FILE"
+  chmod 600 "$DOH_CLIENTS_FILE"
+  if ! doh_apply_runtime 0; then
+    cp -a "$WORK/doh_clients.bak" "$DOH_CLIENTS_FILE"
+    return 1
+  fi
+  for tok in "${expired_toks[@]}"; do
+    rm -f "$BASE_DIR/profiles/clients/"*"-${tok:0:6}.mobileconfig" 2>/dev/null || true
+  done
+
+  local names_str; names_str=$(printf '%s, ' "${expired_names[@]}"); names_str=${names_str%, }
+  log_line "clients-prune: отозваны просроченные ключи: $names_str"
+  ((quiet)) || ok "Отозваны просроченные доступы (${#expired_names[@]}): $names_str"
+  load_tg
+  if [[ -n $TG_TOKEN && -n $TG_CHAT ]]; then
+    tg_send "⏳ Срок доступа истёк — автоматически отозваны DoH-ключи: $names_str" || true
+  fi
+  return 0
 }
 
 do_doh_secret() { # --doh-secret on|off|rotate|public-on|public-off
@@ -3668,8 +3904,7 @@ do_backup() {
 
 backup_before_wipe() {
   local cancel_msg=${1:-"Удаление отменено."}
-  local out
-  out="/root/ibradns-backup-$(date +%F_%H%M).tar.gz.enc"
+  local out="/root/ibradns-backup-$(date +%F_%H%M).tar.gz.enc"
   local pass_out="${out%.tar.gz.enc}.pass"
   do_backup "$out"
   install -m 600 "$BASE_DIR/backup.pass" "$pass_out"
@@ -3760,8 +3995,7 @@ backup_is_ibradns() { # backup_is_ibradns АРХИВ
 
 # Старая установка (ibradns или smartdns) не удаляется, а переносится в /root — откат остаётся возможен
 stash_old_install() {
-  local dst
-  dst="/root/ibradns-old-$(date +%F_%H%M%S)"
+  local dst="/root/ibradns-old-$(date +%F_%H%M%S)"
   mkdir -p "$dst"
   docker rm -f sniproxy adguardhome >>"$LOG" 2>&1 || true
   remove_bot_unit; remove_monitor; remove_hooks
@@ -3838,6 +4072,7 @@ do_restore() {
   install_hooks
 
   title "Запуск сервисов"
+  doh_clients_migrate
   gen_nginx_map
   gen_doh_map
   step_containers
@@ -3859,50 +4094,6 @@ do_restore() {
   hint "Telegram-токен в бэкап не входит: для бота запустите sudo ibradns --bot"
 }
 
-# ── Самообновление скрипта с GitHub (проверка синтаксиса до замены) ──
-do_self_update() { # --self-update [URL] [--force]
-  local url="$REPO_RAW_URL" force=0 custom=0
-  while (($#)); do
-    case $1 in
-      --force) force=1; shift ;;
-      -*) die "Неизвестный параметр для --self-update: $1" ;;
-      *) url=$1; custom=1; shift ;;
-    esac
-  done
-  if ((!custom)) && [[ $REPO_SLUG == USERNAME/* ]]; then
-    die "Репозиторий для автообновления не задан (REPO_SLUG=$REPO_SLUG). Укажите URL: sudo ibradns --self-update https://raw.githubusercontent.com/<user>/ibradns/main/ibradns.sh"
-  fi
-  valid_http_url "$url" || die "Некорректный URL для обновления: $url"
-
-  local tmp="$WORK/ibradns.new" new_ver=""
-  run "Загрузка свежей версии ibradns" curl -fsSL -m 30 --max-filesize 2000000 "$url" -o "$tmp"
-  head -n1 "$tmp" | grep -q '^#!/usr/bin/env bash' || die "Загруженный файл не похож на скрипт ibradns."
-  new_ver=$(sed -n 's/^readonly IBR_VERSION="\([^"]*\)".*/\1/p' "$tmp" | head -n1)
-  [[ -n $new_ver ]] || die "Не удалось определить версию в загруженном скрипте."
-  bash -n "$tmp" 2>>"$LOG" || die "Загруженный скрипт содержит синтаксическую ошибку — обновление отменено."
-
-  if [[ $new_ver == "$IBR_VERSION" ]] && ((!force)); then
-    ok "Уже установлена актуальная версия ibradns v$IBR_VERSION (принудительно: --self-update --force)"
-    return 0
-  fi
-
-  mkdir -p "$(dirname "$SELF_BIN")"
-  install -m 755 "$tmp" "$SELF_BIN.new" && mv -f "$SELF_BIN.new" "$SELF_BIN"
-  ok "Скрипт обновлён: v$IBR_VERSION → v$new_ver ($SELF_BIN)"
-
-  if is_installed; then
-    if ((!NONINTERACTIVE)) && [[ -t 0 ]]; then
-      if confirm "Применить изменения новой версии к текущей установке (ibradns --upgrade)?" y; then
-        exec 9>&- 2>/dev/null || true
-        LOCK_HELD=""
-        exec "$SELF_BIN" --upgrade
-      fi
-    else
-      hint "Для применения изменений к конфигам выполните: sudo ibradns --upgrade"
-    fi
-  fi
-}
-
 # ── Обновление существующей установки до текущей версии (конфиги, хуки, правила) ──
 do_upgrade() {
   require_installed; load_env; need_docker
@@ -3914,6 +4105,7 @@ do_upgrade() {
   if ((${#heavy_cur[@]})); then
     warn "В списке прокси есть «тяжёлые» корни: ${heavy_cur[*]} — могут замедлять обычные сайты (убрать: sudo ibradns --remove-domain ${heavy_cur[0]#.})"
   fi
+  doh_clients_migrate
   gen_nginx_map
   gen_doh_map
   switch_renewal_to_webroot && ok "Продление: webroot через nginx (без остановки прокси)" \
@@ -4263,6 +4455,8 @@ bot_connect_screen() {
     msg+="🌐 <b>Браузеры (Chrome, Edge, Firefox)</b>${nl}"
     msg+="Настройки → Безопасный DNS → Другой:${nl}"
     msg+="<code>$(html_escape "$url")</code>${nl}${nl}"
+    msg+="🪟 <b>Windows 11</b> (PowerShell от администратора):${nl}"
+    msg+="<code>$(html_escape "$(win11_ps_cmd "$url")")</code>${nl}${nl}"
   fi
   msg+="🤖 <b>Android 9+</b>${nl}"
   msg+="Сеть → Частный DNS → Имя хоста:${nl}"
@@ -4336,10 +4530,62 @@ bot_server_menu() {
   msg+="• Сертификат: <b>${days} дн.</b> · Сторож: ${mon_s}"
 
   kb=$(bot_kb \
-    "$(bot_row "$(bot_btn '📊 Полный статус' st)" "$(bot_btn '📜 Логи' lg)")" \
-    "$(bot_row "$(bot_btn '💾 Бэкап' bkp)" "$(bot_btn '🔗 Панель AdGuard' pnl)")" \
-    "$(bot_row "$(bot_btn '🔄 Перезапуск' rst)" "$(bot_btn '⬆️ Обновить Docker' upd)")" \
+    "$(bot_row "$(bot_btn '📈 Статистика' stats)" "$(bot_btn '📊 Полный статус' st)")" \
+    "$(bot_row "$(bot_btn '📜 Логи' lg)" "$(bot_btn '💾 Бэкап' bkp)")" \
+    "$(bot_row "$(bot_btn '🔗 Панель AdGuard' pnl)" "$(bot_btn '🔄 Перезапуск' rst)")" \
+    "$(bot_row "$(bot_btn '⬆️ Обновить Docker' upd)")" \
     "$(bot_row "$(bot_btn '◀️ Главное меню' menu)")")
+  tg_screen "$msg" "$kb"
+}
+
+bot_stats() {
+  load_env; write_auth
+  local nl=$'\n' kb
+  kb=$(bot_kb \
+    "$(bot_row "$(bot_btn '🔄 Обновить' stats)" "$(bot_btn '◀️ Сервер' m_srv)")" \
+    "$(bot_row "$(bot_btn '🏠 Главное меню' menu)")")
+  if ! ag_call GET /control/stats; then
+    tg_screen "❌ Не удалось получить статистику AdGuard (HTTP ${AG_CODE})." "$kb"
+    return 0
+  fi
+  local total blocked pct avg_ms msg k v n
+  total=$(jq -r '.num_dns_queries // 0' <<<"$AG_BODY" 2>/dev/null)
+  blocked=$(jq -r '.num_blocked_filtering // 0' <<<"$AG_BODY" 2>/dev/null)
+  pct=$(jq -r 'if (.num_dns_queries // 0) > 0 then (((.num_blocked_filtering // 0) * 1000 / .num_dns_queries) | round / 10) else 0 end' <<<"$AG_BODY" 2>/dev/null)
+  avg_ms=$(jq -r '((.avg_processing_time // 0) * 1000 * 10 | round / 10)' <<<"$AG_BODY" 2>/dev/null)
+
+  msg="📈 <b>Статистика DNS за 24 часа</b>${nl}${nl}"
+  msg+="• Запросов: <b>${total}</b>${nl}"
+  msg+="• Срезано рекламы: <b>${blocked}</b> (${pct}%)${nl}"
+  msg+="• Средний ответ: <b>${avg_ms} мс</b>${nl}"
+  if [[ ${QUERYLOG:-day} == off && ${total:-0} == 0 ]]; then
+    msg+="${nl}<i>Статистика выключена (QUERYLOG=off).</i>"
+  fi
+
+  n=0
+  while IFS=$'\t' read -r k v; do
+    [[ -n $k ]] || continue
+    ((n == 0)) && msg+="${nl}👥 <b>Топ клиентов:</b>${nl}"
+    n=$((n + 1))
+    msg+="${n}. <code>$(html_escape "$k")</code> — <b>${v}</b>${nl}"
+  done < <(jq -r '(.top_clients // [])[:5][] | to_entries[] | [.key, (.value | tostring)] | @tsv' <<<"$AG_BODY" 2>/dev/null)
+
+  n=0
+  while IFS=$'\t' read -r k v; do
+    [[ -n $k ]] || continue
+    ((n == 0)) && msg+="${nl}🌐 <b>Топ доменов:</b>${nl}"
+    n=$((n + 1))
+    msg+="${n}. <code>$(html_escape "$k")</code> — ${v}${nl}"
+  done < <(jq -r '(.top_queried_domains // [])[:5][] | to_entries[] | [.key, (.value | tostring)] | @tsv' <<<"$AG_BODY" 2>/dev/null)
+
+  n=0
+  while IFS=$'\t' read -r k v; do
+    [[ -n $k ]] || continue
+    ((n == 0)) && msg+="${nl}🚫 <b>Топ блокировок:</b>${nl}"
+    n=$((n + 1))
+    msg+="${n}. <code>$(html_escape "$k")</code> — ${v}${nl}"
+  done < <(jq -r '(.top_blocked_domains // [])[:5][] | to_entries[] | [.key, (.value | tostring)] | @tsv' <<<"$AG_BODY" 2>/dev/null)
+
   tg_screen "$msg" "$kb"
 }
 
@@ -4348,7 +4594,7 @@ bot_help_screen() {
   msg="❓ <b>Быстрая шпаргалка</b>${nl}${nl}"
   msg+="<b>Как пользоваться:</b>${nl}"
   msg+="• Нажмите нужный раздел в меню или просто отправьте домен в чат — он добавится в прокси.${nl}"
-  msg+="• Чтобы выдать DNS другу — нажмите <b>👥 Доступ и защита → ➕ Выдать доступ</b> или напишите <code>/issue Имя</code>.${nl}${nl}"
+  msg+="• Чтобы выдать DNS другу — нажмите <b>👥 Доступ и защита → ➕ Выдать DNS</b> или напишите <code>/issue Антон 7d</code> (срок необязателен).${nl}${nl}"
   msg+="<b>Полезные команды:</b>${nl}"
   msg+="<code>/menu</code> — главное меню${nl}"
   msg+="<code>/connect</code> · <code>/profile</code> — подключение и профили${nl}"
@@ -4358,7 +4604,7 @@ bot_help_screen() {
   msg+="<code>/block</code> · <code>/unblock</code> · <code>/blocks</code> — ручные блокировки${nl}"
   msg+="<code>/clients</code> · <code>/issue</code> · <code>/security</code> — доступ и защита${nl}"
   msg+="<code>/import</code> — импорт по ссылке или файлом${nl}"
-  msg+="<code>/status</code> · <code>/test</code> · <code>/backup</code> · <code>/logs</code> — сервер"
+  msg+="<code>/stats</code> · <code>/status</code> · <code>/test</code> · <code>/backup</code> · <code>/logs</code> — сервер"
 
   kb=$(bot_kb "$(bot_row "$(bot_btn '◀️ Главное меню' menu)")")
   tg_screen "$msg" "$kb"
@@ -4379,6 +4625,7 @@ bot_callback() {
     m_srv)     bot_server_menu ;;
     m_help)    bot_help_screen ;;
 
+    stats)     bot_stats ;;
     st)        bg_op "Полная диагностика" do_status ;;
     dl)        : >"$BOT_STATE/query"; bot_domains 1 ;;
     dm:*)      bot_domains "${data#dm:}" ;;
@@ -4403,7 +4650,7 @@ bot_callback() {
     blk_rm)    bot_prompt blk_rm "✅ <b>Убрать домен из ручных блокировок</b>"$'\n\n'"Пришлите домен, например: <code>ads.example.com</code>" ;;
 
     acl)       bot_access ;;
-    cladd)     bot_prompt cladd "👤 <b>Выдать персональный DNS</b>"$'\n\n'"Напишите имя человека или устройства, например: <code>Антон</code> или <code>MacBook</code>." ;;
+    cladd)     bot_prompt cladd "👤 <b>Выдать персональный DNS</b>"$'\n\n'"Напишите имя (можно со сроком в конце — <code>12h</code>, <code>7d</code>, <code>2w</code>):"$'\n'"• <code>Антон</code> — бессрочно"$'\n'"• <code>Антон 7d</code> — на 7 дней (автоотзыв)" ;;
     clsend:*)  bg_op_custom "Подготовка карточки доступа" bot_client_send_card "${data#clsend:}" ;;
     clrm:*)    bot_client_rm_ask "${data#clrm:}" ;;
     sec)       bot_security ;;
@@ -4461,13 +4708,14 @@ bot_message() {
     /start|/menu)   rm -f "$BOT_STATE/awaiting"; bot_home ;;
     /help)          bot_help_screen ;;
     /cancel)        rm -f "$BOT_STATE/awaiting"; bot_home ;;
+    /stats)         bot_stats ;;
     /status)        bg_op "Полная диагностика" do_status ;;
     /domains)       printf '%s' "$arg" >"$BOT_STATE/query"; bot_domains 1 ;;
     /sources)       bot_sources ;;
     /sync)          bot_sync_cmd "$arg" ;;
     /clients)       bot_access ;;
     /security)      bot_security ;;
-    /issue)         if [[ -n $arg ]]; then bot_issue_text "$arg"; else bot_prompt cladd "👤 <b>Выдать персональный DNS</b>"$'\n\n'"Напишите имя человека или устройства (например: <code>Антон</code>):"; fi ;;
+    /issue)         if [[ -n $arg ]]; then bot_issue_text "$arg"; else bot_prompt cladd "👤 <b>Выдать персональный DNS</b>"$'\n\n'"Напишите имя (можно со сроком в конце):"$'\n'"• <code>Антон</code> — бессрочно"$'\n'"• <code>Антон 7d</code> — на 7 дней"; fi ;;
     /blocklists)    bot_blocklists ;;
     /blocklist_add) if [[ -n $arg ]]; then bot_blocklist_add_text "$arg"; else bot_prompt badd "🛡 <b>Добавить подписку блок-листа</b>"$'\n\n'"Пришлите URL блок-листа AdGuard (можно с именем через пробел):"; fi ;;
     /add)           if [[ -n $arg ]]; then bot_add_text "$arg"; else bot_prompt add "➕ <b>Добавить сайт в прокси</b>"$'\n\n'"Пришлите домены или ссылки:"; fi ;;
@@ -4584,19 +4832,12 @@ bot_add_text() {
   if ((${#uniq[@]} == 1)); then
     local exact_arg="=${heavy[0]#.}"
     tok_alt=$(pend_new add "$exact_arg")
-    kb=$(bot_kb \
-      "$(bot_row "$(bot_btn "🎯 Только корень (${exact_arg})" "ok:$tok_alt")")" \
-      "$(bot_row "$(bot_btn '⚠️ Всё равно с поддоменами' "ok:$tok_all")")" \
-      "$(bot_row "$(bot_btn '✖️ Отмена' "no:$tok_all")")")
+    kb=$(bot_kb       "$(bot_row "$(bot_btn "🎯 Только корень (${exact_arg})" "ok:$tok_alt")")"       "$(bot_row "$(bot_btn '⚠️ Всё равно с поддоменами' "ok:$tok_all")")"       "$(bot_row "$(bot_btn '✖️ Отмена' "no:$tok_all")")")
   elif ((${#safe_args[@]} > 0)); then
     tok_alt=$(pend_new add "${safe_args[@]}")
-    kb=$(bot_kb \
-      "$(bot_row "$(bot_btn "✅ Без тяжёлых (${#safe_args[@]})" "ok:$tok_alt")" "$(bot_btn "⚠️ Все (${#uniq[@]})" "ok:$tok_all")")" \
-      "$(bot_row "$(bot_btn '✖️ Отмена' "no:$tok_all")")")
+    kb=$(bot_kb       "$(bot_row "$(bot_btn "✅ Без тяжёлых (${#safe_args[@]})" "ok:$tok_alt")" "$(bot_btn "⚠️ Все (${#uniq[@]})" "ok:$tok_all")")"       "$(bot_row "$(bot_btn '✖️ Отмена' "no:$tok_all")")")
   else
-    kb=$(bot_kb \
-      "$(bot_row "$(bot_btn "⚠️ Всё равно добавить (${#uniq[@]})" "ok:$tok_all")")" \
-      "$(bot_row "$(bot_btn '✖️ Отмена' "no:$tok_all")")")
+    kb=$(bot_kb       "$(bot_row "$(bot_btn "⚠️ Всё равно добавить (${#uniq[@]})" "ok:$tok_all")")"       "$(bot_row "$(bot_btn '✖️ Отмена' "no:$tok_all")")")
   fi
   tg_send_html "$msg" "$kb"
 }
@@ -4887,13 +5128,15 @@ bot_access() {
   text+="• Личный ключ владельца: ${sec_s}${nl}"
   text+="• Rate limit DoT (853): ${rl_s}${nl}${nl}"
 
+  doh_clients_migrate
   local -a rows=()
-  local tok name created n=0
-  while IFS=$'\t' read -r tok name created; do
+  local tok name created exp cid exp_s n=0
+  while IFS=$'\t' read -r tok name created exp cid; do
     [[ -n $tok ]] || continue
     n=$((n + 1))
+    exp_s=$(fmt_client_exp "${exp:-0}" short)
     ((n == 1)) && text+="<b>Выданные DoH-клиенты:</b>${nl}"
-    text+="${n}. <b>$(html_escape "$name")</b> · <i>${created:-—}</i>${nl}"
+    text+="${n}. <b>$(html_escape "$name")</b> [<code>$(html_escape "${cid:-?}")</code>] · <i>${exp_s}</i>${nl}"
     rows+=("$(bot_row "$(bot_btn "📤 ${n}. Карточка" "clsend:$tok")" "$(bot_btn "🗑 ${n}. Отозвать" "clrm:$tok")")")
   done <"$DOH_CLIENTS_FILE"
   if ((n == 0)); then
@@ -4970,18 +5213,30 @@ bot_security_rotate_exec() {
 }
 
 bot_issue_text() {
-  local name; name=$(norm_source_name "$1")
+  local raw=$1 ttl="" name
+  local -a parts=()
+  read -ra parts <<<"$raw"
+  if ((${#parts[@]} >= 2)); then
+    local last_idx=$(( ${#parts[@]} - 1 ))
+    if parse_ttl_secs "${parts[$last_idx]}" >/dev/null 2>&1; then
+      ttl=${parts[$last_idx]}
+      unset 'parts[$last_idx]'
+    fi
+  fi
+  name=$(norm_source_name "${parts[*]}")
   if [[ -z $name ]]; then
-    tg_send_html "Укажите имя клиента: <code>/issue Антон</code>"
+    tg_send_html "Укажите имя клиента: <code>/issue Антон</code> или <code>/issue Антон 7d</code>"
     return 0
   fi
-  bg_op_custom "Выдача DNS для «$name»" bot_issue_exec "$name"
+  bg_op_custom "Выдача DNS для «$name»${ttl:+ ($ttl)}" bot_issue_exec "$name" "$ttl"
 }
 
 bot_issue_exec() {
-  local name=$1 tok
+  local name=$1 ttl=${2:-} tok
   load_env
-  if ! do_client_add "$name"; then
+  local -a add_a=("$name")
+  [[ -n $ttl ]] && add_a+=(--ttl "$ttl")
+  if ! do_client_add "${add_a[@]}"; then
     tg_send "❌ Не удалось выдать доступ для «$name» (возможно, такое имя уже занято — проверьте /clients)."
     echo "__BOT_REPORTED__"
     return 1
@@ -4991,18 +5246,23 @@ bot_issue_exec() {
 }
 
 bot_client_send_card() { # bot_client_send_card ТОКЕН
-  local q=$1 row tok name created url prof esc_name nl=$'\n' msg
+  local q=$1 row tok name created exp cid url prof esc_name exp_line="" nl=$'\n' msg
   load_env
   doh_clients_ensure
   row=$(client_lookup "$q") || { tg_send "Клиент не найден."; echo "__BOT_REPORTED__"; return 1; }
-  IFS=$'\t' read -r tok name created <<<"$row"
+  IFS=$'\t' read -r tok name created exp cid <<<"$row"
   url=$(doh_url "$tok")
   prof=$(gen_client_profile "$tok" "$name")
   esc_name=$(html_escape "$name")
+  if [[ ${exp:-0} =~ ^[0-9]+$ && ${exp:-0} -gt 0 ]]; then
+    exp_line="${nl}⏳ <i>Доступ активен $(fmt_client_exp "$exp" full)</i>"
+  fi
 
-  msg="🛡 <b>Персональный DNS — ${esc_name}</b>${nl}${nl}"
+  msg="🛡 <b>Персональный DNS — ${esc_name}</b>${exp_line}${nl}${nl}"
   msg+="🌐 <b>Браузеры (Chrome, Edge, Firefox)</b> → Безопасный DNS:${nl}"
   msg+="<code>$(html_escape "$url")</code>${nl}${nl}"
+  msg+="🪟 <b>Windows 11</b> (PowerShell от администратора):${nl}"
+  msg+="<code>$(html_escape "$(win11_ps_cmd "$url")")</code>${nl}${nl}"
   msg+="🍏 <b>iPhone / Mac:</b> откройте файл профиля ниже → Настройки → «Профиль загружен» → Установить.${nl}${nl}"
   msg+="🤖 <b>Android:</b> ссылка выше в приложении Intra / AdGuard / RethinkDNS (или системный Частный DNS: <code>$(html_escape "$DOMAIN")</code>)."
   tg_send_html "$msg"
@@ -5011,16 +5271,16 @@ bot_client_send_card() { # bot_client_send_card ТОКЕН
 }
 
 bot_client_rm_ask() {
-  local q=$1 row tok name created
+  local q=$1 row tok name created exp cid
   doh_clients_ensure
   row=$(client_lookup "$q") || { tg_send "Клиент не найден."; return 0; }
-  IFS=$'\t' read -r tok name created <<<"$row"
+  IFS=$'\t' read -r tok name created exp cid <<<"$row"
   bot_ask "🗑 <b>Отозвать доступ для «$(html_escape "$name")»?</b>"$'\n\n'"Его ссылка сразу начнёт отдавать 404." cl_rm "$tok"
 }
 
 bot_register_commands() {
   local cmds
-  cmds='[{"command":"menu","description":"Главное меню"},{"command":"connect","description":"Подключить устройство"},{"command":"clients","description":"Выдать DNS и защита"},{"command":"issue","description":"Выдать персональный DNS"},{"command":"domains","description":"Сайты в прокси"},{"command":"blocklists","description":"Блокировка рекламы"},{"command":"sources","description":"Авто-источники hosts"},{"command":"status","description":"Статус сервера"},{"command":"help","description":"Шпаргалка по командам"}]'
+  cmds='[{"command":"menu","description":"Главное меню"},{"command":"connect","description":"Подключить устройство"},{"command":"clients","description":"Выдать DNS и защита"},{"command":"issue","description":"Выдать персональный DNS"},{"command":"domains","description":"Сайты в прокси"},{"command":"blocklists","description":"Блокировка рекламы"},{"command":"sources","description":"Авто-источники hosts"},{"command":"stats","description":"Статистика за 24 часа"},{"command":"status","description":"Статус сервера"},{"command":"help","description":"Шпаргалка по командам"}]'
   tg_api setMyCommands --data-urlencode "commands=$cmds" >/dev/null 2>&1 || true
 }
 
@@ -5085,8 +5345,7 @@ bot_send_profiles() {
 }
 
 bot_backup() {
-  local out
-  out="$WORK/ibradns-backup-$(date +%F_%H%M).tar.gz.enc"
+  local out="$WORK/ibradns-backup-$(date +%F_%H%M).tar.gz.enc"
   make_backup "$out"
   tg_send_file "$out" "💾 Зашифрованная резервная копия. Пароль: sudo ibradns --backup-pass (на сервере). Храните его отдельно."
   rm -f "$out"
@@ -5106,11 +5365,20 @@ bot_run() { # точка входа сервиса ibradns-bot
   require_installed; load_env; load_tg
   [[ -n $TG_TOKEN && -n $TG_CHAT ]] || die "Telegram не настроен: sudo ibradns --bot"
   mkdir -p "$BOT_STATE/pend"; chmod 700 "$BOT_STATE"
-  local offset=0 resp upd
+  local offset=0 resp upd last_prune=0 now_ts
   [[ -s $BOT_STATE/offset ]] && offset=$(cat "$BOT_STATE/offset")
   bot_register_commands
   log_line "bot: запущен (владелец $TG_CHAT, версия $IBR_VERSION)"
   while :; do
+    if (( SECONDS - last_prune >= 300 )); then
+      last_prune=$SECONDS
+      if [[ -s $DOH_CLIENTS_FILE ]]; then
+        now_ts=$(date +%s)
+        if awk -F'\t' -v now="$now_ts" '($4+0) > 0 && ($4+0) <= now { found=1; exit } END { exit !found }' "$DOH_CLIENTS_FILE"; then
+          ( do_clients_prune --quiet >>"$LOG" 2>&1 || true ) </dev/null &
+        fi
+      fi
+    fi
     resp=$(tg_api getUpdates -G --data-urlencode timeout=30 --data-urlencode "offset=$offset" \
            --data-urlencode 'allowed_updates=["message","callback_query"]' 2>/dev/null) || { sleep 5; continue; }
     jq -e '.ok == true' >/dev/null 2>&1 <<<"$resp" || { sleep 5; continue; }
@@ -5208,7 +5476,9 @@ access_menu() {
     read -r -p "  Выбор: " c
     case $c in
       1) (dispatch --clients) ;;
-      2) read -r -p "  Имя пользователя/устройства: " x; (dispatch --client-add "$x") ;;
+      2) local ttl_in; read -r -p "  Имя пользователя/устройства: " x
+         read -r -p "  Срок (Enter — бессрочно, напр. 7d или 12h): " ttl_in
+         if [[ -n $ttl_in ]]; then (dispatch --client-add "$x" --ttl "$ttl_in"); else (dispatch --client-add "$x"); fi ;;
       3) read -r -p "  Имя или токен клиента: " x; (dispatch --client-remove "$x") ;;
       4) (dispatch --doh-secret rotate) ;;
       5) (dispatch --doh-secret on) ;;
@@ -5256,7 +5526,7 @@ main_loop() {
     ${BLD} 6${RST}) Пополнить список (hosts / URL)   ${BLD}14${RST}) Переустановить
     ${BLD} 7${RST}) Блокировки и подписки AdGuard    ${BLD}15${RST}) Удалить
     ${BLD} 8${RST}) Профили для iPhone / Mac         ${BLD}16${RST}) Источники и синхронизация
-    ${BLD}17${RST}) Доступ, клиенты и защита         ${BLD}18${RST}) Обновить скрипт (--self-update)
+    ${BLD}17${RST}) Доступ, клиенты и защита         ${BLD}18${RST}) Статистика за 24 часа
                                          ${BLD} 0${RST}) Выход
 EOF
       read -r -p "  Выбор: " c
@@ -5278,7 +5548,7 @@ EOF
         15) (dispatch --uninstall) ;;
         16) sources_menu; continue ;;
         17) access_menu; continue ;;
-        18) (dispatch --self-update) ;;
+        18) (dispatch --stats) ;;
         0) exit 0 ;;
         *) continue ;;
       esac
@@ -5307,7 +5577,7 @@ EOF
 dispatch() { # dispatch КОМАНДА [АРГУМЕНТЫ…]
   local cmd=$1; shift
   case $cmd in
-    --install|--reinstall|--upgrade|--self-update|--restore|--uninstall|--update|--monitor|--bot|\
+    --install|--reinstall|--upgrade|--restore|--uninstall|--update|--monitor|--bot|\
     --add-domain|--remove-domain|--update-list|--block-add|--block-remove|--backup|\
     --block-list-add|--block-list-remove|--block-list-refresh|\
     --source-add|--source-remove|--sync|\
@@ -5318,8 +5588,8 @@ dispatch() { # dispatch КОМАНДА [АРГУМЕНТЫ…]
     --install)            do_install ;;
     --reinstall)          FORCE_REINSTALL=1; do_install ;;
     --upgrade)            do_upgrade ;;
-    --self-update)        do_self_update "$@" ;;
     --status)             do_status ;;
+    --stats)              do_stats ;;
     --test)               do_test_domains ;;
     --list-domains)       do_list_domains ;;
     --list-blocks)        do_list_blocks ;;
@@ -5340,6 +5610,7 @@ dispatch() { # dispatch КОМАНДА [АРГУМЕНТЫ…]
     --clients)            do_clients ;;
     --client-add)         do_client_add "$@" ;;
     --client-remove)      do_client_remove "$@" ;;
+    --clients-prune)      do_clients_prune "$@" ;;
     --doh-secret)         do_doh_secret "$@" ;;
     --ratelimit)          do_ratelimit "$@" ;;
     --swap)               do_swap "$@" ;;
@@ -5366,13 +5637,13 @@ main() {
       --gen-config) gen_config; exit 0 ;;
       --config) [[ -n ${2:-} ]] || die "--config требует путь к файлу"; CONFIG_FILE=$2; shift 2 ;;
       -y|--yes) NONINTERACTIVE=1; shift ;;
-      --install|--reinstall|--upgrade|--status|--test|--list-domains|--list-blocks|--profile|--monitor|\
+      --install|--reinstall|--upgrade|--status|--stats|--test|--list-domains|--list-blocks|--profile|--monitor|\
       --block-lists|--block-list-refresh|--sources|--sync-run|--clients|\
       --bot|--bot-run|--update|--backup-pass|--password|--logs|--uninstall)
         cmd=$1; shift ;;
       --add-domain|--remove-domain|--update-list|--block-add|--block-remove|--backup|--restore|\
       --block-list-add|--block-list-remove|--source-add|--source-remove|--sync|\
-      --client-add|--client-remove|--doh-secret|--ratelimit|--swap|--self-update)
+      --client-add|--client-remove|--clients-prune|--doh-secret|--ratelimit|--swap)
         cmd=$1; shift; args=("$@"); break ;;
       *) die "Неизвестный параметр: $1  (см. --help)" ;;
     esac
@@ -5385,7 +5656,7 @@ main() {
     main_loop
     exit 0
   fi
-  [[ $cmd == --bot-run || $cmd == --sync-run ]] || banner
+  [[ $cmd == --bot-run || $cmd == --sync-run || $cmd == --clients-prune ]] || banner
   dispatch "$cmd" "${args[@]}"
 }
 
