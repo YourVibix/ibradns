@@ -1,0 +1,8 @@
+*.log
+*.enc
+*.pass
+*.bak
+.env
+ibradns.conf
+.DS_Store
+Thumbs.db
